@@ -59,7 +59,7 @@ export default async function MarathonPage() {
       <div className="page">
         <h1>Weekly Marathon</h1>
         <p>
-          One long word, open from Monday {formatLongDate(week)} until the 1:00 AM reset after Sunday. <Link href="/account">Sign in or make a free account</Link> to play.
+          One long word, open from {formatLongDate(week)} until the 1:00 AM reset after Sunday. <Link href="/account">Sign in or make a free account</Link> to play.
         </p>
         {info}
       </div>

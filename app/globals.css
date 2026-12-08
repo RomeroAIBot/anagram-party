@@ -375,7 +375,7 @@ table.board-table { width: 100%; border-collapse: collapse; margin-top: 8px; }
 .wordbook summary { cursor: pointer; font-weight: 700; }
 .wordbook details[open] { grid-column: 1 / -1; }
 .mystery-pattern { font-family: var(--font-display); font-size: 1.8rem; letter-spacing: 0.3em; }
-.inline-form { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
+.inline-form { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; }
 .friend-list { list-style: none; padding: 0; display: grid; gap: 6px; }
 .theme-preview { display: flex; gap: 6px; }
 .theme-preview .tile { width: 40px; height: 46px; font-size: 1.3rem; display: grid; place-items: center; cursor: default; }
