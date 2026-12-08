@@ -1,9 +1,10 @@
 'use client';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 export default function CopyLink({ path }: { path: string }) {
   const [msg, setMsg] = useState('');
-  const url = typeof window === 'undefined' ? path : `${window.location.origin}${path}`;
+  const [url, setUrl] = useState(path);
+  useEffect(() => setUrl(`${window.location.origin}${path}`), [path]);
   return (
     <div>
       <p>
