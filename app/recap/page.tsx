@@ -32,7 +32,7 @@ export default async function RecapPage({ searchParams }: { searchParams: Promis
     <div className="page">
       <h1>Daily Party Recap</h1>
       <p className="muted">
-        Puzzle #{puzzle.number}, {formatLongDate(puzzle.puzzle_date!)}. {players} {players === 1 ? 'player' : 'players'} on the board.
+        Puzzle #{puzzle.number}, {formatLongDate(puzzle.puzzle_date!)}.{puzzle.theme ? ` Theme: ${puzzle.theme}.` : ''} {players} {players === 1 ? 'player' : 'players'} on the board.
       </p>
 
       <div className="card">
@@ -44,7 +44,7 @@ export default async function RecapPage({ searchParams }: { searchParams: Promis
         </p>
         {rarest && (
           <p>
-            Rarest find: <strong>{rarest.word.toUpperCase()}</strong>, found by {rarest.finders} {rarest.finders === 1 ? 'player' : 'players'}.
+            Rarest find: <strong>{rarest.word.toUpperCase()}</strong>, found by {rarest.finders} {rarest.finders === 1 ? 'player' : 'players'}. Everyone who found it gets 30 bonus tokens.
           </p>
         )}
         {board.length > 0 && (

@@ -2,12 +2,17 @@ import { timingSafeEqual } from 'node:crypto';
 import { json } from '@/lib/api';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import { addDays, currentPuzzleDate } from '@/lib/time';
+import { currentWeekStart, ensureMarathonWeek, getMystery } from '@/lib/modes';
 import daily from '@/engine/out/puzzles.json';
 import bonus from '@/engine/out/bonus.json';
 
-// Loads generated puzzles into the database. Runs daily from Vercel Cron, so any
-// new batch committed to engine/out is picked up automatically. Existing rows are
-// never changed: puzzles already scheduled or played stay exactly as they were.
+// Runs once a day after the 1:00 AM Eastern reset (Vercel Cron and the Linode cron job).
+// 1. Loads generated puzzles. Future days nobody has played yet are updated to match
+//    engine/out/puzzles.json (that's how Theme Saturdays and schedule edits go live);
+//    today and past days are never changed.
+// 2. Settles the day that just closed: rarest find bonus, Party Goal, weekly and monthly
+//    top 3, expired duels. Safe to run more than once.
+// 3. Gets today's Mystery Word and this week's Marathon word ready.
 
 function authorized(req: Request) {
   const secret = process.env.CRON_SECRET;
@@ -32,6 +37,7 @@ export async function GET(req: Request) {
     part_of_speech: p.part_of_speech,
     tier: p.tier,
     min_length: p.min_length ?? 4,
+    theme: p.theme ?? null,
     total: p.total,
     answers: p.answers,
     full_anagrams: p.full_anagrams,
@@ -42,6 +48,21 @@ export async function GET(req: Request) {
     const { data, error } = await db.from('puzzles').upsert(rows.slice(i, i + 100), { onConflict: 'puzzle_date', ignoreDuplicates: true }).select('id');
     if (error) return json({ error: error.message, step: 'daily', at: i }, 500);
     dailyInserted += data?.length ?? 0;
+  }
+
+  // Bring unplayed future days in line with the generated schedule.
+  const today = currentPuzzleDate();
+  let futureUpdated = 0;
+  const byDate = new Map(rows.map((r) => [r.puzzle_date, r]));
+  const { data: future } = await db.from('puzzles').select('id, puzzle_date, word, theme').eq('kind', 'daily').gt('puzzle_date', today);
+  for (const f of future ?? []) {
+    const want = byDate.get(f.puzzle_date);
+    if (!want || (want.word === f.word && (want.theme ?? null) === (f.theme ?? null))) continue;
+    const { count: played } = await db.from('plays').select('id', { count: 'exact', head: true }).eq('puzzle_id', f.id);
+    if (played) continue;
+    const { number: _n, kind: _k, ...fields } = want;
+    const { error } = await db.from('puzzles').update(fields).eq('id', f.id);
+    if (!error) futureUpdated++;
   }
 
   let bonusInserted = 0;
@@ -60,5 +81,9 @@ export async function GET(req: Request) {
   const lastDate = last?.puzzle_date ?? null;
   const runningLow = !lastDate || lastDate < addDays(currentPuzzleDate(), 45);
 
-  return json({ ok: true, dailyInserted, bonusInserted, lastScheduledDate: lastDate, runningLow });
+  const { data: settled, error: settleError } = await db.rpc('settle_day', { p_day: addDays(today, -1) });
+  await getMystery(today).catch(() => null);
+  await ensureMarathonWeek(currentWeekStart()).catch(() => null);
+
+  return json({ ok: true, dailyInserted, futureUpdated, bonusInserted, lastScheduledDate: lastDate, runningLow, settled: settled ?? settleError?.message });
 }

@@ -6,10 +6,36 @@ export function wordPoints(len: number, sourceLen: number): number {
 }
 
 
+// Token prices. The database functions hold the same numbers and are the ones that count.
 export const COSTS = {
   archive: 50,
-  bonus: 75,
+  bonusBlitz: 40,
+  practiceExtra: 20,
+  hints: { letter: 10, starts: 15, reveal: 25 },
+  streakFreeze: 150,
+  streakRepair: 300,
+  mysteryReveal: 15,
 } as const;
+
+export const FREE_PRACTICE = 3;
+export const DUEL_STAKES = [0, 25, 50, 100] as const;
+
+// Lifetime points from every mode set the level. Mirrors public.level_index.
+export const LEVELS = [
+  { name: 'Party Guest', at: 0, reward: 'Starting level' },
+  { name: 'Plus-One', at: 2500, reward: '50 tokens' },
+  { name: 'Regular', at: 10000, reward: '50 tokens' },
+  { name: 'Host', at: 30000, reward: '50 tokens and a free Star name flair' },
+  { name: 'VIP', at: 75000, reward: '50 tokens and the free Gold Glitter tile theme' },
+  { name: 'Life of the Party', at: 150000, reward: '50 tokens and a gold name on the boards' },
+] as const;
+
+export function levelFor(points: number) {
+  let i = 0;
+  for (let k = 0; k < LEVELS.length; k++) if (points >= LEVELS[k].at) i = k;
+  const next = LEVELS[i + 1] ?? null;
+  return { index: i, name: LEVELS[i].name, next: next?.name ?? null, toNext: next ? next.at - points : 0 };
+}
 
 /** Can `word` be built from the letters of `source`? */
 export function fitsLetters(word: string, source: string): boolean {

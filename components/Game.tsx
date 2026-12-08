@@ -5,17 +5,41 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import type { PublicPuzzle } from '@/lib/data';
 import { loadSoundSettings, play, primeAudio, saveSoundSettings } from '@/lib/sound';
-import { wordPoints } from '@/lib/scoring';
+import { COSTS, FREE_PRACTICE, levelFor, wordPoints } from '@/lib/scoring';
 import { Confetti, type ConfettiHandle } from './Confetti';
 import { Countdown } from './Countdown';
+import ConfirmDialog from './ConfirmDialog';
 
 type Me = {
   signedIn: boolean;
-  profile?: { username: string | null; tokens: number; current_streak: number } | null;
-  play?: { found: string[]; points: number; cleared: boolean; hints_used?: number } | null;
+  profile?: {
+    username: string | null;
+    tokens: number;
+    current_streak: number;
+    lifetime_points?: number;
+    equipped_theme?: string | null;
+  } | null;
+  play?: { found: string[]; points: number; cleared: boolean; hints_used?: number; revealed?: string[] } | null;
 };
 
 type Feedback = { kind: 'correct' | 'full' | 'wrong' | 'repeat' | 'info'; text: string } | null;
+
+/** How a puzzle is played. Leave out for the daily puzzle (and archive days). */
+export type GameMode = {
+  key: 'practice' | 'blitz' | 'duel' | 'party' | 'marathon';
+  title: string;
+  eyebrow: string;
+  guessUrl: string;
+  extra?: Record<string, unknown>;
+  hintUrl?: string | null;
+  initialFound: string[];
+  /** Timed modes: when the clock runs out (ISO) and the server's clock when the page was made. */
+  endsAt?: string | null;
+  serverNow?: string;
+  finishUrl?: string;
+  finishBody?: Record<string, unknown>;
+  practice?: { clearedTotal: number; previous: { word: string; definition: string } | null; used: number };
+};
 
 const TIER_LABEL = { easy: 'Easy', medium: 'Medium', hard: 'Hard' } as const;
 
@@ -26,46 +50,78 @@ function hintKey(id: number) {
   return `ap:hints:${id}`;
 }
 const HINT_SECONDS_KEY = 'ap:hintSeconds';
+const LISTEN_KEY = 'ap:listen';
+const LISTEN_RATE_KEY = 'ap:listenRate';
 const DEFAULT_HINT_SECONDS = 5;
-const HINT_COOLDOWN = 5; // seconds to wait after the hint window closes
+const HINT_COOLDOWN = 5;
 const HINT_CHOICES = [1, 2, 3, 4, 5, 6, 7];
+const RATES = { slow: 0.6, normal: 0.9, fast: 1.3 } as const;
+type Rate = keyof typeof RATES;
 
-type RoomProps = { initialFound: string[]; clearedTotal: number; previous: { word: string; definition: string } | null };
+type PaidTier = 'letter' | 'starts' | 'reveal';
+const PAID: Record<PaidTier, { name: string; what: string }> = {
+  letter: { name: 'Letter Clue', what: 'the first letter and length of one word you are missing' },
+  starts: { name: 'Starts-With Map', what: 'how many missing words start with each letter' },
+  reveal: { name: 'Reveal a Word', what: 'one missing word. It fills its slot but never counts toward your rank or points' },
+};
 
-export default function Game({ puzzle, room }: { puzzle: PublicPuzzle; room?: RoomProps }) {
-  const isRoom = !!room;
+function readStore(key: string) {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+function writeStore(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {}
+}
+
+export default function Game({ puzzle, mode }: { puzzle: PublicPuzzle; mode?: GameMode }) {
+  const isDaily = !mode;
+  const isPractice = mode?.key === 'practice';
+  const timed = !!mode?.endsAt;
   const router = useRouter();
   const [newBusy, setNewBusy] = useState(false);
   const [tiles, setTiles] = useState<string[]>(puzzle.letters);
   const [input, setInput] = useState('');
   const [found, setFound] = useState<string[]>([]);
-  useEffect(() => {
-    foundRef.current = found;
-  }, [found]);
+  const [revealed, setRevealed] = useState<string[]>([]);
   const [points, setPoints] = useState(0);
   const [me, setMe] = useState<Me | null>(null);
   const [feedback, setFeedback] = useState<Feedback>(null);
   const [anim, setAnim] = useState<'shake' | 'lift' | null>(null);
-  const [busy, setBusy] = useState(false);
   const [sound, setSound] = useState({ muted: false, effects: 0.8, celebrations: 0.8 });
   const [announce, setAnnounce] = useState('');
+  const [alert, setAlert] = useState('');
   const [copied, setCopied] = useState(false);
   const [hintsUsed, setHintsUsed] = useState(0);
   const [hintWords, setHintWords] = useState<string[] | null>(null);
   const [hintBusy, setHintBusy] = useState(false);
   const hintTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const [hintSeconds, setHintSeconds] = useState(DEFAULT_HINT_SECONDS);
-  const [hintWait, setHintWait] = useState(0); // seconds left before the next hint
+  const [hintWait, setHintWait] = useState(0);
   const hintReadyAt = useRef(0);
   const hintLocked = !!hintWords || hintWait > 0;
+  const [paidNote, setPaidNote] = useState<string | null>(null);
+  const [confirm, setConfirm] = useState<null | { kind: 'hint'; tier: PaidTier } | { kind: 'practice' }>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+  const [listen, setListen] = useState(false);
+  const [rate, setRate] = useState<Rate>('normal');
+  const [timeLeft, setTimeLeft] = useState<number | null>(null);
+  const [timeUp, setTimeUp] = useState(false);
+  const clockOffset = useRef(0);
   const minLen = puzzle.minLength;
 
   const inputRef = useRef<HTMLInputElement>(null);
-  // Rapid fire: words go into a queue and are checked one after another, so the box clears
-  // right away and the player can keep typing while the server answers.
+  // Rapid fire: words queue up and are checked one after another, so the box clears right away.
   const foundRef = useRef<string[]>([]);
   const queueRef = useRef<string[]>([]);
   const drainingRef = useRef(false);
+  useEffect(() => {
+    foundRef.current = found;
+  }, [found]);
   // Keep the cursor (and the phone keyboard) in the answer box when a game button is tapped.
   const typingRef = useRef(false);
   const holdFocus = (e: React.MouseEvent) => {
@@ -83,8 +139,9 @@ export default function Game({ puzzle, room }: { puzzle: PublicPuzzle; room?: Ro
   const announceTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   const signedIn = !!me?.signedIn && !!me.profile?.username;
-  const cleared = found.length >= puzzle.total;
+  const cleared = found.length + revealed.length >= puzzle.total;
   const lengths = useMemo(() => Object.keys(puzzle.lengths).map(Number).sort((a, b) => a - b), [puzzle.lengths]);
+  const level = me?.profile?.lifetime_points != null ? levelFor(me.profile.lifetime_points) : null;
 
   // Screen reader announcements: clear then set so repeats are spoken.
   const say = useCallback((text: string) => {
@@ -92,14 +149,26 @@ export default function Game({ puzzle, room }: { puzzle: PublicPuzzle; room?: Ro
     setAnnounce('');
     announceTimer.current = setTimeout(() => setAnnounce(text), 60);
   }, []);
+  const urgent = useCallback((text: string) => {
+    setAlert('');
+    setTimeout(() => setAlert(text), 60);
+  }, []);
 
   useEffect(() => {
     setSound(loadSoundSettings());
-    try {
-      const saved = Number(localStorage.getItem(HINT_SECONDS_KEY));
-      if (HINT_CHOICES.includes(saved)) setHintSeconds(saved);
-    } catch {}
+    const saved = Number(readStore(HINT_SECONDS_KEY));
+    if (HINT_CHOICES.includes(saved)) setHintSeconds(saved);
+    setListen(readStore(LISTEN_KEY) === '1');
+    const r = readStore(LISTEN_RATE_KEY) as Rate | null;
+    if (r && r in RATES) setRate(r);
   }, []);
+
+  // Tile theme bought in the shop.
+  useEffect(() => {
+    const key = me?.profile?.equipped_theme?.replace(/^theme_/, '') ?? '';
+    if (key) document.documentElement.dataset.tiles = key;
+    else delete document.documentElement.dataset.tiles;
+  }, [me?.profile?.equipped_theme]);
 
   // Count down the wait after a hint window closes.
   useEffect(() => {
@@ -116,31 +185,100 @@ export default function Game({ puzzle, room }: { puzzle: PublicPuzzle; room?: Ro
     return () => clearInterval(id);
   }, [hintWords]);
 
+  // Timed modes: the server's clock decides; the page just counts down and warns at 30, 10 and 5.
+  useEffect(() => {
+    if (!mode?.endsAt) return;
+    if (mode.serverNow) clockOffset.current = new Date(mode.serverNow).getTime() - Date.now();
+    const end = new Date(mode.endsAt).getTime();
+    let last = -1;
+    const tick = () => {
+      const left = Math.max(0, Math.ceil((end - (Date.now() + clockOffset.current)) / 1000));
+      setTimeLeft(left);
+      if (left !== last && [30, 10, 5].includes(left)) urgent(`${left} seconds left.`);
+      last = left;
+      if (left === 0) {
+        clearInterval(id);
+        setTimeUp(true);
+      }
+    };
+    const id = setInterval(tick, 250);
+    tick();
+    return () => clearInterval(id);
+  }, [mode?.endsAt, mode?.serverNow, urgent]);
+
+  useEffect(() => {
+    if (!timeUp) return;
+    play('cleared');
+    urgent("Time's up!");
+    (async () => {
+      // Let any queued words finish first.
+      for (let i = 0; i < 20 && drainingRef.current; i++) await new Promise((r) => setTimeout(r, 150));
+      if (mode?.finishUrl) {
+        await fetch(mode.finishUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(mode.finishBody ?? {}),
+        }).catch(() => null);
+      }
+      router.refresh();
+    })();
+  }, [timeUp]); // eslint-disable-line react-hooks/exhaustive-deps
+
   function changeHintSeconds(n: number) {
     setHintSeconds(n);
-    try {
-      localStorage.setItem(HINT_SECONDS_KEY, String(n));
-    } catch {}
+    writeStore(HINT_SECONDS_KEY, String(n));
   }
 
-  // Load saved progress: account first, then any guest words to merge in.
-  useEffect(() => {
-    if (room) {
-      setFound(room.initialFound);
-      setPoints(room.initialFound.reduce((s, w) => s + wordPoints(w.length, puzzle.sourceLength), 0));
-      let fresh = false;
-      try {
-        fresh = sessionStorage.getItem('ap:room:new') === '1';
-        sessionStorage.removeItem('ap:room:new');
-      } catch {}
-      if (fresh) {
-        inputRef.current?.focus();
-        const prev = room.previous ? ` The last word was ${room.previous.word.toUpperCase()}.` : '';
-        say(`New puzzle, ${puzzle.letters.length} letters: ${puzzle.letters.join(', ')}. ${puzzle.total} words to find.${prev}`);
-      }
-      return;
+  function speakLetters(list = tiles) {
+    try {
+      const synth = window.speechSynthesis;
+      synth.cancel();
+      const u = new SpeechSynthesisUtterance(list.join(', '));
+      u.rate = RATES[rate];
+      u.lang = 'en-US';
+      synth.speak(u);
+    } catch {
+      say(`Letters: ${list.join(', ')}`);
     }
+  }
+
+  function toggleListen(on: boolean) {
+    setListen(on);
+    writeStore(LISTEN_KEY, on ? '1' : '0');
+    say(on ? 'Listen Mode on. Letters are hidden. Press Play letters, or Alt plus L, to hear them.' : 'Listen Mode off. Letters are showing.');
+  }
+
+  // Load progress: modes bring their own words; the daily puzzle checks the account, then guest words.
+  useEffect(() => {
     let cancelled = false;
+    if (mode) {
+      setFound(mode.initialFound);
+      foundRef.current = mode.initialFound;
+      setPoints(mode.initialFound.reduce((s, w) => s + wordPoints(w.length, puzzle.sourceLength), 0));
+      if (isPractice) {
+        let fresh = false;
+        try {
+          fresh = sessionStorage.getItem('ap:room:new') === '1';
+          sessionStorage.removeItem('ap:room:new');
+        } catch {}
+        if (fresh) {
+          inputRef.current?.focus();
+          const prev = mode.practice?.previous ? ` The last word was ${mode.practice.previous.word.toUpperCase()}.` : '';
+          say(`New puzzle, ${puzzle.letters.length} letters: ${puzzle.letters.join(', ')}. ${puzzle.total} words to find.${prev}`);
+        }
+      }
+      if (timed) {
+        inputRef.current?.focus();
+        say(`Go! ${puzzle.letters.length} letters: ${puzzle.letters.join(', ')}.`);
+      }
+      fetch('/api/me', { cache: 'no-store' })
+        .then((r) => r.json())
+        .then((d) => !cancelled && setMe(d))
+        .catch(() => {});
+      return () => {
+        cancelled = true;
+      };
+    }
     const local: string[] = (() => {
       try {
         return JSON.parse(localStorage.getItem(storageKey(puzzle.id)) || '[]');
@@ -156,34 +294,34 @@ export default function Game({ puzzle, room }: { puzzle: PublicPuzzle; room?: Ro
       setMe(data);
       if (data.signedIn && data.profile?.username) {
         let serverFound = data.play?.found ?? [];
+        let play = data.play;
         const missing = local.filter((w) => !serverFound.includes(w));
         if (missing.length && puzzle.live) {
           await fetch('/api/claim', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ puzzleId: puzzle.id, words: missing }) });
           const again = await fetch(`/api/me?puzzle=${puzzle.id}`, { cache: 'no-store' }).then((r) => r.json());
           if (cancelled) return;
           setMe(again);
+          play = again.play ?? play;
           serverFound = again.play?.found ?? serverFound;
           try {
             localStorage.removeItem(storageKey(puzzle.id));
           } catch {}
         }
         setFound(serverFound);
-        setHintsUsed(data.play?.hints_used ?? 0);
-        setPoints(data.play?.points ?? 0);
+        setRevealed(play?.revealed ?? []);
+        setHintsUsed(play?.hints_used ?? 0);
+        setPoints(play?.points ?? 0);
       } else {
         setFound(local);
-        try {
-          setHintsUsed(Number(localStorage.getItem(hintKey(puzzle.id)) || 0));
-        } catch {}
+        setHintsUsed(Number(readStore(hintKey(puzzle.id)) || 0));
         setPoints(local.reduce((s, w) => s + wordPoints(w.length, puzzle.sourceLength), 0));
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [puzzle.id, puzzle.live, puzzle.sourceLength]);
+  }, [puzzle.id, puzzle.live, puzzle.sourceLength]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Which tiles the current input is using.
   const usedTiles = useMemo(() => {
     const used = new Set<number>();
     for (const ch of input.toUpperCase()) {
@@ -192,8 +330,6 @@ export default function Game({ puzzle, room }: { puzzle: PublicPuzzle; room?: Ro
     }
     return used;
   }, [input, tiles]);
-
-  const remainingLetters = useMemo(() => tiles.filter((_, i) => !usedTiles.has(i)), [tiles, usedTiles]);
 
   const clampToLetters = useCallback(
     (value: string) => {
@@ -268,7 +404,7 @@ export default function Game({ puzzle, room }: { puzzle: PublicPuzzle; room?: Ro
   function remainingSummary(list = found) {
     return lengths
       .map((len) => {
-        const left = puzzle.lengths[len] - list.filter((w) => w.length === len).length;
+        const left = puzzle.lengths[len] - list.filter((w) => w.length === len).length - revealed.filter((w) => w.length === len).length;
         return `${len} letters: ${left} left`;
       })
       .join('. ');
@@ -278,7 +414,7 @@ export default function Game({ puzzle, room }: { puzzle: PublicPuzzle; room?: Ro
     primeAudio();
     backToInput();
     const word = input.toLowerCase();
-    if (!word) return;
+    if (!word || timeUp) return;
     if (word.length < minLen) {
       play('wrong');
       flash('shake');
@@ -287,10 +423,11 @@ export default function Game({ puzzle, room }: { puzzle: PublicPuzzle; room?: Ro
       return;
     }
     setInput('');
-    if (foundRef.current.includes(word) || queueRef.current.includes(word)) {
+    if (foundRef.current.includes(word) || queueRef.current.includes(word) || revealed.includes(word)) {
       play('repeat');
-      setFeedback({ kind: 'repeat', text: `Already found ${word.toUpperCase()}` });
-      say(`${word.toUpperCase()}, already found.`);
+      const text = revealed.includes(word) ? `${word.toUpperCase()} was revealed, so it doesn't count.` : `Already found ${word.toUpperCase()}`;
+      setFeedback({ kind: 'repeat', text });
+      say(revealed.includes(word) ? text : `${word.toUpperCase()}, already found.`);
       document.getElementById(`w-${word}`)?.classList.add('pulse');
       setTimeout(() => document.getElementById(`w-${word}`)?.classList.remove('pulse'), 900);
       return;
@@ -302,17 +439,23 @@ export default function Game({ puzzle, room }: { puzzle: PublicPuzzle; room?: Ro
   async function drainQueue() {
     if (drainingRef.current) return;
     drainingRef.current = true;
-    setBusy(true);
     while (queueRef.current.length) await checkWord(queueRef.current[0]).finally(() => queueRef.current.shift());
     drainingRef.current = false;
-    setBusy(false);
+  }
+
+  function extrasNote(data: any) {
+    let note = '';
+    if (data.freeze_used) note += ` A Streak Freeze kept your streak going.`;
+    if (data.level_up) note += ` Level up! You're now ${/^[aeiou]/i.test(data.level_up) ? 'an' : 'a'} ${data.level_up}.`;
+    if (Array.isArray(data.badges) && data.badges.length) note += ` Badge earned: ${data.badges.join(', ')}.`;
+    return note;
   }
 
   async function checkWord(word: string) {
-    const res = await fetch(isRoom ? '/api/room/guess' : '/api/guess', {
+    const res = await fetch(mode?.guessUrl ?? '/api/guess', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ puzzleId: puzzle.id, word }),
+      body: JSON.stringify({ puzzleId: puzzle.id, word, listen: isDaily && listen, ...(mode?.extra ?? {}) }),
     }).catch(() => null);
     const data = res ? await res.json().catch(() => null) : null;
 
@@ -331,14 +474,10 @@ export default function Game({ puzzle, room }: { puzzle: PublicPuzzle; room?: Ro
       const after = nextFound.length / total;
       setFound(nextFound);
       setPoints((p) => (typeof data.score === 'number' ? data.score : p + data.points));
-      if (!data.saved) {
-        try {
-          localStorage.setItem(storageKey(puzzle.id), JSON.stringify(nextFound));
-        } catch {}
-      }
+      if (isDaily && !data.saved) writeStore(storageKey(puzzle.id), JSON.stringify(nextFound));
       flash('lift');
 
-      const isCleared = nextFound.length >= total;
+      const isCleared = nextFound.length + revealed.length >= total;
       if (isCleared) {
         play('cleared');
         confetti.current?.burst(220);
@@ -355,26 +494,28 @@ export default function Game({ puzzle, room }: { puzzle: PublicPuzzle; room?: Ro
       const label = data.full ? 'Full Anagram! ' : '';
       setFeedback({ kind: data.full ? 'full' : 'correct', text: `${label}${word.toUpperCase()} +${data.points}` });
       say(
-        isCleared
+        (isCleared
           ? `${word.toUpperCase()}, correct. Board cleared! You found all ${total} words.${tokenNote}`
-          : `${label}${word.toUpperCase()}, correct, ${word.length} letters, ${data.points} points. ${nextFound.length} of ${total} found.${tokenNote}`,
+          : `${label}${word.toUpperCase()}, correct, ${word.length} letters, ${data.points} points. ${nextFound.length} of ${total} found.${tokenNote}`) + extrasNote(data),
       );
       if (data.tokens_earned) setMe((m) => (m?.profile ? { ...m, profile: { ...m.profile, tokens: m.profile.tokens + data.tokens_earned } } : m));
       return;
     }
 
     const messages: Record<string, string> = {
-      wrong: `${word.toUpperCase()} is not in ${isRoom ? "this puzzle's" : "today's"} list.`,
+      wrong: `${word.toUpperCase()} is not in ${isDaily ? "today's" : "this puzzle's"} list.`,
       stale: 'This puzzle was replaced with a new one. Reloading.',
       repeat: `Already found ${word.toUpperCase()}.`,
+      revealed: `${word.toUpperCase()} was revealed, so it doesn't count.`,
       short: `Words need at least ${minLen} letters.`,
       letters: "Those letters aren't all in the puzzle.",
-      closed: 'This puzzle has closed. A new one is up.',
+      closed: 'This puzzle has closed.',
+      time_up: "Time's up. That word didn't make it.",
       slow_down: `Slow down a little. ${word.toUpperCase()} wasn't checked; try it again.`,
     };
     const text = messages[data.status] ?? 'Something went wrong. Try again.';
     if (data.status === 'stale') router.refresh();
-    if (data.status === 'repeat') play('repeat');
+    if (data.status === 'repeat' || data.status === 'revealed') play('repeat');
     else play('wrong');
     flash('shake');
     setFeedback({ kind: data.status === 'repeat' ? 'repeat' : 'wrong', text });
@@ -387,18 +528,20 @@ export default function Game({ puzzle, room }: { puzzle: PublicPuzzle; room?: Ro
       if (!e.altKey || e.ctrlKey || e.metaKey) return;
       const actions: Record<string, () => void> = {
         KeyS: shuffle,
-        KeyH: useHint,
-        ...(isRoom ? { KeyN: newPuzzle } : {}),
-        KeyL: () => say(`Letters: ${tiles.join(', ')}`),
+        KeyL: () => (listen ? speakLetters() : say(`Letters: ${tiles.join(', ')}`)),
         KeyR: () => say(remainingSummary()),
         KeyB: () => boardRef.current?.focus(),
         KeyW: () => inputRef.current?.focus(),
+        KeyK: () => say(signedIn ? `${me?.profile?.tokens ?? 0} Party Tokens.` : 'Sign in to earn Party Tokens.'),
         KeyM: () => {
           const next = saveSoundSettings({ muted: !sound.muted });
           setSound(next);
           say(next.muted ? 'Sound off' : 'Sound on');
         },
       };
+      if (mode?.hintUrl !== null) actions.KeyH = useHint;
+      if (isPractice) actions.KeyN = () => newPuzzle(false);
+      if (timed) actions.KeyT = () => say(timeLeft === null ? '' : `${timeLeft} seconds left.`);
       const fn = actions[e.code];
       if (fn) {
         e.preventDefault();
@@ -411,7 +554,7 @@ export default function Game({ puzzle, room }: { puzzle: PublicPuzzle; room?: Ro
 
   async function useHint() {
     primeAudio();
-    if (cleared || hintBusy) return;
+    if (cleared || hintBusy || timeUp) return;
     if (hintWords) {
       say('The hint is still showing.');
       return;
@@ -424,7 +567,7 @@ export default function Game({ puzzle, room }: { puzzle: PublicPuzzle; room?: Ro
       return;
     }
     setHintBusy(true);
-    const res = await fetch(isRoom ? '/api/room/hint' : '/api/hint', {
+    const res = await fetch(mode?.hintUrl ?? '/api/hint', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ puzzleId: puzzle.id, found }),
@@ -444,11 +587,7 @@ export default function Game({ puzzle, room }: { puzzle: PublicPuzzle; room?: Ro
     }
     const used = data.guest ? hintsUsed + 1 : data.hints_used;
     setHintsUsed(used);
-    if (data.guest && !isRoom) {
-      try {
-        localStorage.setItem(hintKey(puzzle.id), String(used));
-      } catch {}
-    }
+    if (data.guest && isDaily) writeStore(hintKey(puzzle.id), String(used));
     const words: string[] = data.words.map((w: string) => w.toUpperCase());
     const secs = hintSeconds;
     hintReadyAt.current = Date.now() + (secs + HINT_COOLDOWN) * 1000;
@@ -460,19 +599,75 @@ export default function Game({ puzzle, room }: { puzzle: PublicPuzzle; room?: Ro
     hintTimer.current = setTimeout(() => setHintWords(null), secs * 1000);
   }
 
-  async function newPuzzle() {
+  async function buyPaidHint(tier: PaidTier) {
+    setConfirmBusy(true);
+    const res = await fetch('/api/hint/paid', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ puzzleId: puzzle.id, tier }),
+    }).catch(() => null);
+    const data = res ? await res.json().catch(() => null) : null;
+    setConfirmBusy(false);
+    setConfirm(null);
+    if (!data || data.status !== 'ok') {
+      const msg: Record<string, string> = {
+        insufficient: `You need ${COSTS.hints[tier]} tokens for that.`,
+        all_found: 'There are no missing words left.',
+        closed: 'This puzzle has closed.',
+      };
+      const text = msg[data?.status] ?? 'That hint did not go through. Your tokens were not spent.';
+      setPaidNote(text);
+      say(text);
+      return;
+    }
+    setHintsUsed((n) => n + 1);
+    setMe((m) => (m?.profile ? { ...m, profile: { ...m.profile, tokens: m.profile.tokens - data.cost } } : m));
+    play('milestone');
+    let text = '';
+    if (tier === 'letter') text = `Letter Clue: a ${data.length}-letter word that starts with ${data.letter}.`;
+    if (tier === 'starts') {
+      const parts = Object.entries(data.starts as Record<string, number>).map(([l, n]) => `${l}: ${n}`);
+      text = `Missing words by first letter. ${parts.join(', ')}.`;
+    }
+    if (tier === 'reveal') {
+      setRevealed((r) => [...r, data.word]);
+      text = `Revealed: ${String(data.word).toUpperCase()}. It fills its slot but doesn't count toward rank or points.`;
+    }
+    setPaidNote(text);
+    say(text);
+    setTimeout(() => inputRef.current?.focus(), 50);
+  }
+
+  async function newPuzzle(pay: boolean) {
     primeAudio();
     if (newBusy) return;
     setNewBusy(true);
     say('Getting a new puzzle.');
-    const res = await fetch('/api/room/new', { method: 'POST' }).catch(() => null);
-    if (!res?.ok) {
+    const res = await fetch('/api/room/new', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pay }),
+    }).catch(() => null);
+    const data = res ? await res.json().catch(() => null) : null;
+    if (data?.status === 'limit') {
       setNewBusy(false);
-      const text = res?.status === 429 ? 'Slow down a little, then try again.' : 'Could not get a new puzzle. Try again.';
+      setConfirm({ kind: 'practice' });
+      return;
+    }
+    if (!res?.ok || data?.status !== 'ok') {
+      setNewBusy(false);
+      setConfirm(null);
+      const text =
+        data?.status === 'insufficient'
+          ? `You need ${COSTS.practiceExtra} tokens for another practice puzzle today.`
+          : res?.status === 429
+            ? 'Slow down a little, then try again.'
+            : 'Could not get a new puzzle. Try again.';
       setFeedback({ kind: 'info', text });
       say(text);
       return;
     }
+    setConfirm(null);
     try {
       sessionStorage.setItem('ap:room:new', '1');
     } catch {}
@@ -482,8 +677,13 @@ export default function Game({ puzzle, room }: { puzzle: PublicPuzzle; room?: Ro
 
   async function share() {
     const head = puzzle.kind === 'daily' ? `Anagram Party #${puzzle.number}` : 'Anagram Party Bonus Round';
-    const streak = me?.profile?.current_streak ? `, ${me.profile.current_streak}-day streak` : '';
-    const text = `${head}, ${TIER_LABEL[puzzle.tier]}\n${found.length} of ${puzzle.total} words found${cleared ? ', board cleared!' : ''}${streak}\nanagramparty.com`;
+    const marks = [
+      me?.profile?.current_streak ? `${me.profile.current_streak}-day streak` : '',
+      level ? level.name : '',
+      listen ? 'played by ear 👂' : '',
+      hintsUsed === 0 ? 'no hints' : '',
+    ].filter(Boolean);
+    const text = `${head}, ${TIER_LABEL[puzzle.tier]}\n${found.length} of ${puzzle.total} words found${cleared ? ', board cleared!' : ''}${marks.length ? `\n${marks.join(' · ')}` : ''}\n${location.host}`;
     try {
       if (navigator.share && /Mobi|iPhone|Android/i.test(navigator.userAgent)) await navigator.share({ text });
       else await navigator.clipboard.writeText(text);
@@ -493,8 +693,11 @@ export default function Game({ puzzle, room }: { puzzle: PublicPuzzle; room?: Ro
     } catch {}
   }
 
-  const pct = Math.round((found.length / puzzle.total) * 100);
-  const title = isRoom ? 'Puzzle Room' : puzzle.kind === 'daily' ? `Puzzle #${puzzle.number}` : 'Bonus Round';
+  const pct = Math.round(((found.length + revealed.length) / puzzle.total) * 100);
+  const title = mode?.title ?? (puzzle.kind === 'daily' ? `Puzzle #${puzzle.number}` : 'Bonus Round');
+  const showHint = mode?.hintUrl !== null;
+  const practiceLeft = mode?.practice ? Math.max(0, FREE_PRACTICE - mode.practice.used) : 0;
+  const canPayHints = isDaily && signedIn && !cleared && (puzzle.live || puzzle.kind === 'daily');
 
   return (
     <div className="game">
@@ -502,9 +705,10 @@ export default function Game({ puzzle, room }: { puzzle: PublicPuzzle; room?: Ro
 
       <div className="game-meta">
         <p className="eyebrow">
-          {isRoom ? 'Just for fun, unranked' : puzzle.live ? 'Daily Party' : puzzle.kind === 'bonus' ? 'Bonus Round, unranked' : 'Archive, unranked'}
+          {mode?.eyebrow ?? (puzzle.live ? 'Daily Party' : puzzle.kind === 'bonus' ? 'Bonus Round, unranked' : 'Archive, unranked')}
           <span className={`badge badge-${puzzle.tier}`}>{TIER_LABEL[puzzle.tier]}</span>
           {minLen === 3 && <span className="badge badge-three">3-letter words count</span>}
+          {puzzle.theme && <span className="badge badge-theme">Theme: {puzzle.theme}</span>}
         </p>
         <h1 className="game-title">{title}</h1>
         {puzzle.live && (
@@ -512,18 +716,26 @@ export default function Game({ puzzle, room }: { puzzle: PublicPuzzle; room?: Ro
             <Countdown />
           </p>
         )}
-        {isRoom && (
+        {timed && timeLeft !== null && (
+          <p className={`timer ${timeLeft <= 10 ? 'timer-low' : ''}`} aria-hidden="true">
+            {timeUp ? "Time's up!" : `${Math.floor(timeLeft / 60)}:${String(timeLeft % 60).padStart(2, '0')}`}
+          </p>
+        )}
+        {isPractice && mode?.practice && (
           <div className="room-bar">
-            <button type="button" className="btn" onClick={newPuzzle} disabled={newBusy} aria-describedby="new-help">
+            <button type="button" className="btn" onClick={() => newPuzzle(false)} disabled={newBusy} aria-describedby="new-help">
               {newBusy ? 'Getting a new puzzle…' : 'Give me a new puzzle'}
             </button>
             <p id="new-help" className="muted">
-              Starts a different puzzle from the beginning. Words found on this one are cleared. Alt plus N works too.
-              {room!.clearedTotal > 0 && ` Puzzles you've cleared in the room: ${room!.clearedTotal}.`}
+              Starts a different puzzle from the beginning. Words found on this one are cleared. Alt plus N works too.{' '}
+              {practiceLeft > 0
+                ? `${practiceLeft} free ${practiceLeft === 1 ? 'puzzle' : 'puzzles'} left today.`
+                : `Free puzzles are used up for today; another costs ${COSTS.practiceExtra} tokens.`}
+              {mode.practice.clearedTotal > 0 && ` Puzzles you've cleared in Practice: ${mode.practice.clearedTotal}.`}
             </p>
-            {room!.previous && (
+            {mode.practice.previous && (
               <p className="muted">
-                Last puzzle&apos;s word: <strong>{room!.previous.word.toUpperCase()}</strong>. {room!.previous.definition}
+                Last puzzle&apos;s word: <strong>{mode.practice.previous.word.toUpperCase()}</strong>. {mode.practice.previous.definition}
               </p>
             )}
           </div>
@@ -532,30 +744,39 @@ export default function Game({ puzzle, room }: { puzzle: PublicPuzzle; room?: Ro
 
       <section aria-labelledby="letters-h" className="letters-wrap">
         <h2 id="letters-h" className="sr-only">
-          {isRoom ? 'The letters' : <>Today&apos;s letters</>}
+          {isDaily ? <>Today&apos;s letters</> : 'The letters'}
         </h2>
-        <ul className={`tiles ${anim === 'shake' ? 'shake' : ''}`} aria-label={`${tiles.length} letters`}>
-          {tiles.map((t, i) => {
-            const used = usedTiles.has(i);
-            return (
-              <li key={i}>
-                <button
-                  type="button"
-                  className={`tile tile-${i % 4} ${used ? 'used' : ''}`}
-                  onMouseDown={holdFocus}
-                  onClick={() => {
-                    tapTile(i);
-                    backToInput();
-                  }}
-                  aria-label={`${t}, ${used ? 'used' : 'available'}`}
-                  aria-disabled={used}
-                >
-                  {t}
-                </button>
-              </li>
-            );
-          })}
-        </ul>
+        {listen ? (
+          <div className="listen-box">
+            <p>Listen Mode: the letters are hidden. {tiles.length} letters.</p>
+            <button type="button" className="btn btn-primary" onMouseDown={holdFocus} onClick={() => { primeAudio(); speakLetters(); backToInput(); }}>
+              Play letters
+            </button>
+          </div>
+        ) : (
+          <ul className={`tiles ${anim === 'shake' ? 'shake' : ''}`} aria-label={`${tiles.length} letters`}>
+            {tiles.map((t, i) => {
+              const used = usedTiles.has(i);
+              return (
+                <li key={i}>
+                  <button
+                    type="button"
+                    className={`tile tile-${i % 4} ${used ? 'used' : ''}`}
+                    onMouseDown={holdFocus}
+                    onClick={() => {
+                      tapTile(i);
+                      backToInput();
+                    }}
+                    aria-label={`${t}, ${used ? 'used' : 'available'}`}
+                    aria-disabled={used}
+                  >
+                    {t}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
         <p className="definition">
           {puzzle.partOfSpeech && <em>{puzzle.partOfSpeech}. </em>}
           {puzzle.definition}
@@ -588,6 +809,7 @@ export default function Game({ puzzle, room }: { puzzle: PublicPuzzle; room?: Ro
                 submit();
               }
             }}
+            readOnly={timeUp}
             autoComplete="off"
             autoCorrect="off"
             autoCapitalize="off"
@@ -603,7 +825,9 @@ export default function Game({ puzzle, room }: { puzzle: PublicPuzzle; room?: Ro
           </button>
         </div>
         <p id="entry-help" className="sr-only">
-          Type letters from the puzzle. Words need at least {minLen} letters. Enter submits, Escape clears. Alt plus R reads how many words are left. Alt plus H uses a hint.
+          Type letters from the puzzle. Words need at least {minLen} letters. Enter submits, Escape clears. Alt plus R reads how many words are left.
+          {showHint ? ' Alt plus H uses a hint.' : ''}
+          {timed ? ' Alt plus T reads the time left.' : ''}
         </p>
         <div className="entry-actions">
           <button type="button" className="btn" onMouseDown={holdFocus} onClick={() => { shuffle(); backToInput(); }}>
@@ -612,27 +836,31 @@ export default function Game({ puzzle, room }: { puzzle: PublicPuzzle; room?: Ro
           <button type="button" className="btn" onMouseDown={holdFocus} onClick={() => { clearInput(); backToInput(); }} disabled={!input}>
             Clear answer
           </button>
-          <button
-            type="button"
-            className="btn btn-hint"
-            onMouseDown={holdFocus}
-            onClick={() => {
-              useHint();
-              backToInput();
-            }}
-            disabled={cleared}
-            aria-disabled={hintLocked || hintBusy || undefined}
-            aria-describedby="hint-help"
-          >
-            {hintWords ? 'Hint showing' : hintWait > 0 ? `Hint in ${hintWait}` : 'Hint'}
-          </button>
-          <button type="submit" className="btn btn-primary" onMouseDown={holdFocus} disabled={!input}>
+          {showHint && (
+            <button
+              type="button"
+              className="btn btn-hint"
+              onMouseDown={holdFocus}
+              onClick={() => {
+                useHint();
+                backToInput();
+              }}
+              disabled={cleared}
+              aria-disabled={hintLocked || hintBusy || undefined}
+              aria-describedby="hint-help"
+            >
+              {hintWords ? 'Hint showing' : hintWait > 0 ? `Hint in ${hintWait}` : 'Hint'}
+            </button>
+          )}
+          <button type="submit" className="btn btn-primary" onMouseDown={holdFocus} disabled={!input || timeUp}>
             Submit word
           </button>
         </div>
-        <p id="hint-help" className="sr-only">
-          Shows 3 answers for {hintSeconds} {hintSeconds === 1 ? 'second' : 'seconds'}. Some may be words you already found. After it closes, wait {HINT_COOLDOWN} seconds for the next one. Change the time under Settings.{puzzle.live ? ' Using a hint is marked next to your name on the leaderboard.' : ''}
-        </p>
+        {showHint && (
+          <p id="hint-help" className="sr-only">
+            Free hint: shows 3 answers for {hintSeconds} {hintSeconds === 1 ? 'second' : 'seconds'}. Some may be words you already found. After it closes, wait {HINT_COOLDOWN} seconds for the next one.{puzzle.live ? ' Any hint is marked next to your name on the leaderboard.' : ''}
+          </p>
+        )}
         {hintWords && (
           <div className="hint-panel" aria-hidden="true">
             <span className="hint-label">Try</span>
@@ -645,13 +873,44 @@ export default function Game({ puzzle, room }: { puzzle: PublicPuzzle; room?: Ro
           </div>
         )}
         <p className={`feedback ${feedback ? `fb-${feedback.kind}` : ''}`} aria-hidden="true">
-          {feedback?.text ?? ' '}
+          {feedback?.text ?? ' '}
         </p>
       </form>
 
       <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
         {announce}
       </div>
+      <div className="sr-only" role="alert" aria-live="assertive" aria-atomic="true">
+        {alert}
+      </div>
+
+      {canPayHints && (
+        <details className="paid-hints">
+          <summary>More hints for tokens</summary>
+          <p className="muted">These are on top of the free hint. Any hint puts the &ldquo;used hints&rdquo; note by your name on today&apos;s board.</p>
+          <ul className="paid-list">
+            {(Object.keys(PAID) as PaidTier[]).map((t) => (
+              <li key={t}>
+                <button
+                  type="button"
+                  className="btn btn-small"
+                  onClick={() => setConfirm({ kind: 'hint', tier: t })}
+                  aria-describedby={`ph-${t}`}
+                  aria-disabled={(me?.profile?.tokens ?? 0) < COSTS.hints[t] || undefined}
+                >
+                  {PAID[t].name}, {COSTS.hints[t]} tokens
+                </button>
+                <span id={`ph-${t}`} className="muted">
+                  {' '}
+                  Shows {PAID[t].what}.
+                  {(me?.profile?.tokens ?? 0) < COSTS.hints[t] ? ` You need ${COSTS.hints[t] - (me?.profile?.tokens ?? 0)} more tokens.` : ''}
+                </span>
+              </li>
+            ))}
+          </ul>
+          {paidNote && <p className="paid-note">{paidNote}</p>}
+        </details>
+      )}
 
       <section className="progress" aria-label="Progress">
         <dl className="stats">
@@ -667,18 +926,34 @@ export default function Game({ puzzle, room }: { puzzle: PublicPuzzle; room?: Ro
           </div>
           {signedIn && (
             <>
-              <div>
-                <dt>Streak</dt>
-                <dd>{me?.profile?.current_streak ?? 0}</dd>
-              </div>
+              {isDaily && (
+                <div>
+                  <dt>Streak</dt>
+                  <dd>{me?.profile?.current_streak ?? 0}</dd>
+                </div>
+              )}
               <div>
                 <dt>Tokens</dt>
                 <dd>{me?.profile?.tokens ?? 0}</dd>
               </div>
+              {level && (
+                <div>
+                  <dt>Level</dt>
+                  <dd className="level-dd">{level.name}</dd>
+                </div>
+              )}
             </>
           )}
         </dl>
-        <div className="bar" role="progressbar" aria-label="Words found" aria-valuemin={0} aria-valuemax={puzzle.total} aria-valuenow={found.length} aria-valuetext={`${found.length} of ${puzzle.total}, ${pct} percent`}>
+        <div
+          className="bar"
+          role="progressbar"
+          aria-label="Words found"
+          aria-valuemin={0}
+          aria-valuemax={puzzle.total}
+          aria-valuenow={found.length + revealed.length}
+          aria-valuetext={`${found.length} of ${puzzle.total} found${revealed.length ? `, ${revealed.length} revealed` : ''}, ${pct} percent`}
+        >
           <span style={{ width: `${pct}%` }} />
         </div>
       </section>
@@ -697,14 +972,16 @@ export default function Game({ puzzle, room }: { puzzle: PublicPuzzle; room?: Ro
         </aside>
       )}
 
-      {cleared && (
+      {cleared && !timed && (
         <section className="party-complete" aria-labelledby="pc-h">
           <h2 id="pc-h" tabIndex={-1}>
             Party Complete!
           </h2>
-          <p>You found all {puzzle.total} words.</p>
-          {isRoom && (
-            <button type="button" className="btn btn-primary" onClick={newPuzzle} disabled={newBusy}>
+          <p>
+            You found all {puzzle.total} words{revealed.length ? `, with ${revealed.length} revealed` : ''}.
+          </p>
+          {isPractice && (
+            <button type="button" className="btn btn-primary" onClick={() => newPuzzle(false)} disabled={newBusy}>
               Get a new puzzle
             </button>
           )}
@@ -716,7 +993,7 @@ export default function Game({ puzzle, room }: { puzzle: PublicPuzzle; room?: Ro
           <h2 id="board-h" ref={boardRef} tabIndex={-1}>
             Your words
           </h2>
-          {!isRoom && (
+          {isDaily && (
             <button type="button" className="btn btn-small" onClick={share} disabled={!found.length}>
               {copied ? 'Copied!' : 'Share result'}
             </button>
@@ -725,12 +1002,13 @@ export default function Game({ puzzle, room }: { puzzle: PublicPuzzle; room?: Ro
         <div className="groups">
           {lengths.map((len) => {
             const words = found.filter((w) => w.length === len).sort();
+            const shown = revealed.filter((w) => w.length === len).sort();
             const totalLen = puzzle.lengths[len];
             const isFull = len === puzzle.sourceLength;
             return (
               <section key={len} className={`group ${isFull ? 'group-full' : ''}`} aria-labelledby={`g-${len}`}>
                 <h3 id={`g-${len}`}>
-                  {len} letters{isFull ? ', Full Anagram' : ''}, {words.length} of {totalLen} found
+                  {len} letters{isFull ? ', Full Anagram' : ''}, {words.length} of {totalLen} found{shown.length ? `, ${shown.length} revealed` : ''}
                 </h3>
                 <ul className="slots">
                   {words.map((w) => (
@@ -738,7 +1016,13 @@ export default function Game({ puzzle, room }: { puzzle: PublicPuzzle; room?: Ro
                       {w.toUpperCase()}
                     </li>
                   ))}
-                  {Array.from({ length: Math.max(0, totalLen - words.length) }).map((_, i) => (
+                  {shown.map((w) => (
+                    <li key={`r-${w}`} id={`w-${w}`} className="slot revealed">
+                      {w.toUpperCase()}
+                      <span className="sr-only">, revealed</span>
+                    </li>
+                  ))}
+                  {Array.from({ length: Math.max(0, totalLen - words.length - shown.length) }).map((_, i) => (
                     <li key={`e${i}`} className="slot empty" aria-hidden="true">
                       {'•'.repeat(len)}
                     </li>
@@ -753,22 +1037,38 @@ export default function Game({ puzzle, room }: { puzzle: PublicPuzzle; room?: Ro
       <details className="sound-panel">
         <summary>Settings</summary>
         <div className="sound-controls">
+          <label className="check">
+            <input type="checkbox" checked={listen} onChange={(e) => toggleListen(e.target.checked)} />
+            Listen Mode (hide the letters and hear them instead)
+          </label>
           <label>
-            Show hints for
-            <select value={hintSeconds} onChange={(e) => changeHintSeconds(Number(e.target.value))}>
-              {HINT_CHOICES.map((n) => (
-                <option key={n} value={n}>
-                  {n} {n === 1 ? 'second' : 'seconds'}
-                </option>
-              ))}
+            Letter speed
+            <select
+              value={rate}
+              onChange={(e) => {
+                setRate(e.target.value as Rate);
+                writeStore(LISTEN_RATE_KEY, e.target.value);
+              }}
+            >
+              <option value="slow">Slow</option>
+              <option value="normal">Normal</option>
+              <option value="fast">Fast</option>
             </select>
           </label>
+          {showHint && (
+            <label>
+              Show hints for
+              <select value={hintSeconds} onChange={(e) => changeHintSeconds(Number(e.target.value))}>
+                {HINT_CHOICES.map((n) => (
+                  <option key={n} value={n}>
+                    {n} {n === 1 ? 'second' : 'seconds'}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <label className="check">
-            <input
-              type="checkbox"
-              checked={sound.muted}
-              onChange={(e) => setSound(saveSoundSettings({ muted: e.target.checked }))}
-            />
+            <input type="checkbox" checked={sound.muted} onChange={(e) => setSound(saveSoundSettings({ muted: e.target.checked }))} />
             Mute all sounds
           </label>
           <label>
@@ -791,16 +1091,32 @@ export default function Game({ puzzle, room }: { puzzle: PublicPuzzle; room?: Ro
           <li><kbd>Enter</kbd> submit word</li>
           <li><kbd>Escape</kbd> clear answer</li>
           <li><kbd>Alt</kbd> + <kbd>S</kbd> shuffle letters</li>
-          <li><kbd>Alt</kbd> + <kbd>H</kbd> use a hint</li>
-          <li><kbd>Alt</kbd> + <kbd>L</kbd> read the letters</li>
+          {showHint && <li><kbd>Alt</kbd> + <kbd>H</kbd> use a hint</li>}
+          <li><kbd>Alt</kbd> + <kbd>L</kbd> read the letters (in Listen Mode, play them)</li>
           <li><kbd>Alt</kbd> + <kbd>R</kbd> read words left by length</li>
           <li><kbd>Alt</kbd> + <kbd>B</kbd> jump to your words</li>
           <li><kbd>Alt</kbd> + <kbd>W</kbd> jump to the answer field</li>
+          <li><kbd>Alt</kbd> + <kbd>K</kbd> read your token balance</li>
           <li><kbd>Alt</kbd> + <kbd>M</kbd> mute or unmute</li>
-          {isRoom && <li><kbd>Alt</kbd> + <kbd>N</kbd> new puzzle</li>}
+          {timed && <li><kbd>Alt</kbd> + <kbd>T</kbd> read the time left</li>}
+          {isPractice && <li><kbd>Alt</kbd> + <kbd>N</kbd> new puzzle</li>}
         </ul>
         <p className="muted">On a Mac, use Option instead of Alt.</p>
       </details>
+
+      <ConfirmDialog
+        open={!!confirm}
+        busy={confirmBusy || newBusy}
+        title={confirm?.kind === 'hint' ? PAID[confirm.tier].name : 'Another practice puzzle'}
+        body={
+          confirm?.kind === 'hint'
+            ? `Spend ${COSTS.hints[confirm.tier]} tokens to see ${PAID[confirm.tier].what}. You have ${me?.profile?.tokens ?? 0} tokens.`
+            : `You've used your ${FREE_PRACTICE} free practice puzzles today. Another one costs ${COSTS.practiceExtra} tokens. You have ${me?.profile?.tokens ?? 0} tokens.`
+        }
+        confirmLabel={confirm?.kind === 'hint' ? `Spend ${COSTS.hints[confirm.tier]} tokens` : `Spend ${COSTS.practiceExtra} tokens`}
+        onConfirm={() => (confirm?.kind === 'hint' ? buyPaidHint(confirm.tier) : newPuzzle(true))}
+        onCancel={() => setConfirm(null)}
+      />
     </div>
   );
 }

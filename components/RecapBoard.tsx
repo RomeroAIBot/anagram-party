@@ -6,6 +6,7 @@ import type { RecapWord } from '@/lib/data';
 // words this player missed. Signed-in players' words come from the server; guests'
 // come from what their browser saved while they played.
 export default function RecapBoard({ puzzleId, words, serverFound }: { puzzleId: number; words: RecapWord[]; serverFound: string[] | null }) {
+  const signedIn = serverFound !== null;
   const [found, setFound] = useState<string[] | null>(serverFound);
 
   useEffect(() => {
@@ -47,7 +48,9 @@ export default function RecapBoard({ puzzleId, words, serverFound }: { puzzleId:
           )}
         </div>
       ) : (
-        <p className="muted">You didn&apos;t play this puzzle on this device, so there&apos;s nothing to compare. Here&apos;s every answer.</p>
+        <p className="muted">
+          {signedIn ? "You didn't play this puzzle, so there's nothing to compare." : "You didn't play this puzzle on this device. Sign in to compare against your account."} Here&apos;s every answer.
+        </p>
       )}
 
       <div className="card">

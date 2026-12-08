@@ -22,3 +22,28 @@ export function rateLimited(key: string, max = 40, windowMs = 10_000): boolean {
 export function clientKey(req: Request, userId?: string | null) {
   return userId ?? req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ?? 'anon';
 }
+
+/** Signed-in player with a username, or null. Token and board features need both. */
+export async function requirePlayer() {
+  const { currentUser } = await import('./supabase/server');
+  const { getProfile } = await import('./data');
+  const user = await currentUser();
+  if (!user) return null;
+  const profile = await getProfile(user.id);
+  if (!profile?.username) return null;
+  return { user, profile };
+}
+
+export async function readJson(req: Request): Promise<any> {
+  return req.json().catch(() => ({}));
+}
+
+/** Room and duel codes: letters only, no look-alikes (no I, L or O). */
+export function makeCode(len = 5) {
+  const abc = 'ABCDEFGHJKMNPQRSTUVWXYZ';
+  let s = '';
+  const buf = new Uint32Array(len);
+  crypto.getRandomValues(buf);
+  for (const n of buf) s += abc[n % abc.length];
+  return s;
+}

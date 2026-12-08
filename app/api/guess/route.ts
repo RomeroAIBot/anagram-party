@@ -29,6 +29,7 @@ export async function POST(req: Request) {
       p_puzzle: puzzleId,
       p_word: word,
       p_today: today,
+      p_listen: body?.listen === true,
     });
     if (error) return json({ status: 'error' }, 500);
     return json({ ...data, saved: true });

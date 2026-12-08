@@ -18,6 +18,7 @@ type PuzzleRow = {
   answers: string[];
   full_anagrams: string[];
   min_length: number;
+  theme?: string | null;
 };
 
 /** What the browser is allowed to see. Never includes the source word or answers. */
@@ -36,6 +37,7 @@ export type PublicPuzzle = {
   fullCount: number;
   minLength: number;
   live: boolean;
+  theme?: string | null;
 };
 
 export type PlayState = {
@@ -43,6 +45,7 @@ export type PlayState = {
   points: number;
   cleared: boolean;
   hints_used: number;
+  revealed: string[];
 };
 
 export type Profile = {
@@ -52,7 +55,18 @@ export type Profile = {
   current_streak: number;
   best_streak: number;
   last_played: string | null;
+  lifetime_points: number;
+  streak_freezes: number;
+  prev_streak: number;
+  streak_broken_on: string | null;
+  equipped_theme: string | null;
+  equipped_flair: string | null;
+  practice_used: number;
+  practice_date: string | null;
 };
+
+export const PROFILE_COLS =
+  'id, username, tokens, current_streak, best_streak, last_played, lifetime_points, streak_freezes, prev_streak, streak_broken_on, equipped_theme, equipped_flair, practice_used, practice_date';
 
 function toPublic(p: PuzzleRow, today: string): PublicPuzzle {
   return {
@@ -70,6 +84,7 @@ function toPublic(p: PuzzleRow, today: string): PublicPuzzle {
     fullCount: p.full_anagrams.length,
     minLength: p.min_length ?? 4,
     live: p.kind === 'daily' && p.puzzle_date === today,
+    theme: p.theme ?? null,
   };
 }
 
@@ -111,7 +126,7 @@ export async function getPuzzleByDate(date: string): Promise<PuzzleRow | null> {
 export async function getProfile(userId: string): Promise<Profile | null> {
   const { data } = await supabaseAdmin()
     .from('profiles')
-    .select('id, username, tokens, current_streak, best_streak, last_played')
+    .select(PROFILE_COLS)
     .eq('id', userId)
     .maybeSingle();
   return (data as Profile) ?? null;
@@ -120,7 +135,7 @@ export async function getProfile(userId: string): Promise<Profile | null> {
 export async function getPlay(userId: string, puzzleId: number): Promise<PlayState | null> {
   const { data } = await supabaseAdmin()
     .from('plays')
-    .select('found, points, cleared, hints_used')
+    .select('found, points, cleared, hints_used, revealed')
     .eq('user_id', userId)
     .eq('puzzle_id', puzzleId)
     .maybeSingle();
@@ -139,6 +154,9 @@ export type BoardRow = {
   points: number;
   cleared: boolean;
   hints: number;
+  listen: boolean;
+  flair: string | null;
+  lifetimePoints: number;
   reachedAt: string | null;
   clearedAt: string | null;
 };
@@ -146,7 +164,7 @@ export type BoardRow = {
 export async function getLeaderboard(puzzleId: number, limit = 100): Promise<BoardRow[]> {
   const { data } = await supabaseAdmin()
     .from('plays')
-    .select('words_found, points, cleared, hints_used, last_found_at, cleared_at, profiles!inner(username)')
+    .select('words_found, points, cleared, hints_used, listen_only, last_found_at, cleared_at, profiles!inner(username, equipped_flair, lifetime_points)')
     .eq('puzzle_id', puzzleId)
     .eq('ranked', true)
     .gt('words_found', 0)
@@ -161,6 +179,9 @@ export async function getLeaderboard(puzzleId: number, limit = 100): Promise<Boa
     points: r.points,
     cleared: r.cleared,
     hints: r.hints_used,
+    listen: r.listen_only,
+    flair: r.profiles.equipped_flair,
+    lifetimePoints: r.profiles.lifetime_points,
     reachedAt: r.last_found_at,
     clearedAt: r.cleared_at,
   }));

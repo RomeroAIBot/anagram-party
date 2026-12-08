@@ -1,4 +1,5 @@
 import Game from '@/components/Game';
+import PartyGoal from '@/components/PartyGoal';
 import { getTodayPuzzle } from '@/lib/data';
 
 export const dynamic = 'force-dynamic';
@@ -13,5 +14,14 @@ export default async function Home() {
       </div>
     );
   }
-  return <Game puzzle={puzzle} />;
+  return (
+    <>
+      <Game puzzle={puzzle} />
+      {process.env.AP_DEMO !== '1' && (
+        <div className="page">
+          <PartyGoal puzzleId={puzzle.id} total={puzzle.total} date={puzzle.date!} />
+        </div>
+      )}
+    </>
+  );
 }

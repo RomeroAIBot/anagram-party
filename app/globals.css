@@ -144,10 +144,16 @@ h2 { font-size: 1.5rem; }
   box-shadow: 0 6px 0 rgba(0,0,0,0.28), inset 0 -4px 0 rgba(0,0,0,0.12);
   transition: transform 0.12s ease, opacity 0.15s ease;
 }
-.tile-0 { --c: var(--pink); }
-.tile-1 { --c: var(--teal); }
-.tile-2 { --c: var(--yellow); }
-.tile-3 { --c: var(--orange); }
+.tile-0 { --c: var(--t0, var(--pink)); }
+.tile-1 { --c: var(--t1, var(--teal)); }
+.tile-2 { --c: var(--t2, var(--yellow)); }
+.tile-3 { --c: var(--t3, var(--orange)); }
+/* Tile themes from the Token Shop. Every color keeps dark ink text above 4.5:1. */
+[data-tiles="neon"] { --t0: #ff5ad9; --t1: #3cf2ff; --t2: #b8ff3d; --t3: #ffe44d; }
+[data-tiles="pastel"] { --t0: #e4cdff; --t1: #bff3de; --t2: #ffd9c6; --t3: #fff1a8; }
+[data-tiles="glitter"] { --t0: #ffd96a; --t1: #f3c54a; --t2: #ffe9a8; --t3: #eab93a; }
+[data-tiles="glitter"] .tile { outline: 2px dotted rgba(255,255,255,0.8); outline-offset: -6px; }
+[data-tiles="holiday"] { --t0: #ff6b6b; --t1: #62e08e; --t2: #dde1ec; --t3: #ffcf5a; }
 .tile:hover:not(.used) { transform: translateY(-3px) rotate(-2deg); }
 .tile.used {
   opacity: 0.28; cursor: default; transform: translateY(4px);
@@ -338,3 +344,39 @@ table.board-table { width: 100%; border-collapse: collapse; margin-top: 8px; }
 .room-bar { display: grid; gap: 6px; justify-items: center; margin-top: 10px; text-align: center; }
 .room-bar p { margin: 0; max-width: 46ch; }
 .party-complete .btn { margin-top: 10px; }
+
+
+/* ---------- Expansion ---------- */
+.badge-theme { background: var(--teal); }
+.timer { font-family: var(--font-display); font-size: 2rem; font-weight: 700; margin: 4px 0 0; color: var(--yellow); }
+.timer-low { color: var(--coral); }
+.listen-box { display: grid; gap: 10px; justify-items: center; padding: 16px; border: 2px dashed var(--line); border-radius: var(--radius); max-width: 520px; margin: 0 auto; }
+.slot.revealed { background: rgba(255,255,255,0.12); color: var(--text); border: 2px dashed var(--muted); }
+.paid-hints { margin: 12px auto; max-width: 760px; padding: 12px 16px; background: var(--panel); border-radius: var(--radius); }
+.paid-hints summary { cursor: pointer; font-weight: 700; }
+.paid-list { list-style: none; padding: 0; display: grid; gap: 10px; }
+.paid-note { font-weight: 700; color: var(--yellow); }
+.confirm-dialog { background: var(--panel); color: var(--text); border: 2px solid var(--line); border-radius: var(--radius); padding: 20px 22px; max-width: min(440px, 92vw); }
+.confirm-dialog::backdrop { background: rgba(5, 7, 25, 0.72); }
+.confirm-dialog h2 { margin-top: 0; }
+.confirm-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+.tabs ul { list-style: none; padding: 0; margin: 0 0 14px; display: flex; flex-wrap: wrap; gap: 8px; }
+.tabs a { display: inline-block; padding: 8px 14px; border-radius: 999px; border: 1px solid var(--line); text-decoration: none; color: var(--text); }
+.tabs a[aria-current="page"] { background: var(--yellow); color: var(--ink); border-color: var(--yellow); font-weight: 700; }
+.gold-name { color: var(--gold); font-weight: 700; }
+.level-tag { color: var(--muted); font-weight: 400; font-size: 0.9em; }
+.level-dd { font-size: 1rem !important; }
+.mode-list { list-style: none; padding: 0; display: grid; gap: 14px; }
+.mode-list h2 { margin: 0 0 6px; }
+.badge-list { list-style: none; padding: 0; display: grid; gap: 6px; }
+.badge-list .earned strong::before { content: '🏅 '; }
+.badge-list .locked { opacity: 0.75; }
+.wordbook { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 6px; }
+.wordbook summary { cursor: pointer; font-weight: 700; }
+.wordbook details[open] { grid-column: 1 / -1; }
+.mystery-pattern { font-family: var(--font-display); font-size: 1.8rem; letter-spacing: 0.3em; }
+.inline-form { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
+.friend-list { list-style: none; padding: 0; display: grid; gap: 6px; }
+.theme-preview { display: flex; gap: 6px; }
+.theme-preview .tile { width: 40px; height: 46px; font-size: 1.3rem; display: grid; place-items: center; cursor: default; }
+.party-goal .bar, .card .bar { margin-top: 8px; background: var(--bg-2); }

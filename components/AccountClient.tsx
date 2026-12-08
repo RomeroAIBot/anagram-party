@@ -4,8 +4,9 @@ import { useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { supabaseBrowser } from '@/lib/supabase/browser';
-import { COSTS } from '@/lib/scoring';
+import { COSTS, levelFor, LEVELS } from '@/lib/scoring';
 import type { Profile } from '@/lib/data';
+import ConfirmDialog from './ConfirmDialog';
 
 type Props = {
   email: string | null;
@@ -14,6 +15,13 @@ type Props = {
   history: { amount: number; reason: string; created_at: string }[];
   archiveMin: string;
   archiveMax: string;
+  badges: { id: string; name: string; description: string; earned: boolean }[];
+  friends: string[];
+  trophies: { kind: string; period: string; place: number | null; amount: number }[];
+  duels: { wins: number; losses: number; ties: number };
+  wordCount: number;
+  dictSize: number;
+  canRepair: boolean;
 };
 
 const REASONS: Record<string, string> = {
@@ -23,10 +31,32 @@ const REASONS: Record<string, string> = {
   full_anagram: 'Full Anagram',
   streak_7: '7-day streak',
   streak_30: '30-day streak',
-  unlock: 'Unlocked a puzzle',
+  unlock: 'Unlocked an archive puzzle',
+  hint_paid: 'Paid hint',
+  shop_purchase: 'Shop purchase',
+  streak_freeze: 'Bought a Streak Freeze',
+  streak_freeze_used: 'Streak Freeze used',
+  streak_repair: 'Streak Repair',
+  practice_extra: 'Extra practice puzzle',
+  bonus_blitz: 'Bonus Blitz',
+  blitz_payout: 'Bonus Blitz payout',
+  duel_stake: 'Duel stake',
+  duel_win: 'Won a Duel',
+  duel_refund: 'Duel stake returned',
+  mystery_reveal: 'Mystery Word letter',
+  rarest_find: "Found the day's rarest word",
+  party_goal: 'Party Goal reached',
+  weekly_top: 'Weekly top 3',
+  season_top: 'Monthly season top 3',
+  marathon_top: 'Weekly Marathon top 3',
+  level_up: 'Level up',
+  badge: 'Badge earned',
 };
 
-export default function AccountClient({ email, profile, unlocked, history, archiveMin, archiveMax }: Props) {
+const TROPHY_KIND: Record<string, string> = { season: 'Monthly season', weekly: 'Weekly board', marathon: 'Weekly Marathon' };
+const PLACE = ['', '1st', '2nd', '3rd'];
+
+export default function AccountClient({ email, profile, unlocked, history, archiveMin, archiveMax, badges, friends, trophies, duels, wordCount, dictSize, canRepair }: Props) {
   const router = useRouter();
   const [sentTo, setSentTo] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -119,21 +149,51 @@ export default function AccountClient({ email, profile, unlocked, history, archi
     router.refresh();
   }
 
-  async function unlock(type: 'bonus' | 'archive', date?: string) {
+  const [friendMsg, setFriendMsg] = useState<string | null>(null);
+  const [repairOpen, setRepairOpen] = useState(false);
+  const level = levelFor(profile?.lifetime_points ?? 0);
+
+  async function follow(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const username = String(new FormData(form).get('friend') || '').trim();
+    setBusy(true);
+    const res = await fetch('/api/follow', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username }) });
+    const data = await res.json().catch(() => ({}));
+    setBusy(false);
+    const msg: Record<string, string> = {
+      followed: `You're following ${data.username}.`,
+      not_found: `No player named ${username}.`,
+      self: "That's you!",
+      too_many: 'You can follow up to 200 players.',
+    };
+    setFriendMsg(msg[data.status] ?? 'Something went wrong. Try again.');
+    if (data.status === 'followed') {
+      form.reset();
+      router.refresh();
+    }
+  }
+
+  async function unfollow(username: string) {
+    setBusy(true);
+    await fetch('/api/follow', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, unfollow: true }) });
+    setBusy(false);
+    setFriendMsg(`You unfollowed ${username}.`);
+    router.refresh();
+  }
+
+  async function repair() {
     setError(null);
     setOk(null);
     setBusy(true);
-    const res = await fetch('/api/unlock', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type, date }) });
-    const data = await res.json();
+    const res = await fetch('/api/streak/repair', { method: 'POST' });
+    const data = await res.json().catch(() => ({}));
     setBusy(false);
-    if (data.status === 'ok' || data.status === 'already') return router.push(`/play/${data.puzzle_id}`);
-    const msg: Record<string, string> = {
-      insufficient: `Not enough tokens yet. You have ${data.tokens ?? 0}.`,
-      none_left: "You've played every bonus round. More are coming.",
-      no_puzzle: 'There was no puzzle on that date.',
-      invalid: 'Pick a date before today.',
-    };
-    setError(msg[data.status] ?? 'Something went wrong. Try again.');
+    setRepairOpen(false);
+    if (data.status === 'ok') {
+      setOk(`Streak repaired. You're back at ${data.streak} days.`);
+      router.refresh();
+    } else setError(data.status === 'insufficient' ? `You need ${COSTS.streakRepair} tokens.` : 'There is no streak to repair right now.');
   }
 
   async function signOut() {
@@ -257,37 +317,124 @@ export default function AccountClient({ email, profile, unlocked, history, archi
         </div>
       </dl>
 
-      <section className="card" aria-labelledby="shop-h">
-        <h2 id="shop-h">Spend tokens</h2>
-        <p className="muted">These rounds are just for fun. They never change your spot on the daily leaderboard.</p>
-        <div className="shop">
-          <div className="item">
-            <h3>Bonus Round</h3>
-            <p>A fresh puzzle you haven&apos;t seen, any time.</p>
-            <p className="price">{COSTS.bonus} tokens</p>
-            <button className="btn btn-primary" type="button" disabled={busy || profile.tokens < COSTS.bonus} onClick={() => unlock('bonus')}>
-              Unlock a bonus round
+      <section className="card" aria-labelledby="lvl-h">
+        <h2 id="lvl-h">Level: {level.name}</h2>
+        <p>
+          {profile.lifetime_points.toLocaleString()} lifetime points.{' '}
+          {level.next ? `${level.toNext.toLocaleString()} more to reach ${level.next}.` : 'You reached the top level.'}
+        </p>
+        <details>
+          <summary>All levels</summary>
+          <table className="board-table">
+            <caption className="sr-only">Levels and rewards</caption>
+            <thead>
+              <tr>
+                <th scope="col">Level</th>
+                <th scope="col" className="num">Lifetime points</th>
+                <th scope="col">Reward</th>
+              </tr>
+            </thead>
+            <tbody>
+              {LEVELS.map((l) => (
+                <tr key={l.name}>
+                  <th scope="row">{l.name}</th>
+                  <td className="num">{l.at.toLocaleString()}</td>
+                  <td>{l.reward}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </details>
+      </section>
+
+      <section className="card" aria-labelledby="streak-h">
+        <h2 id="streak-h">Streak protection</h2>
+        <p>
+          Streak Freezes held: {profile.streak_freezes} of 2. A freeze is used automatically when you miss a day.
+        </p>
+        {canRepair && (
+          <>
+            <p>Your streak broke in the last day. A Streak Repair brings it back for {COSTS.streakRepair} tokens.</p>
+            <button className="btn btn-primary" type="button" disabled={busy} onClick={() => setRepairOpen(true)} aria-disabled={profile.tokens < COSTS.streakRepair || undefined}>
+              Repair my streak for {COSTS.streakRepair} tokens
             </button>
-          </div>
-          <form
-            className="item"
-            onSubmit={(e) => {
-              e.preventDefault();
-              unlock('archive', String(new FormData(e.currentTarget).get('date')));
-            }}
-          >
-            <h3>Archive Puzzle</h3>
-            <p>Replay any past daily puzzle.</p>
-            <p className="price">{COSTS.archive} tokens</p>
-            <label className="form">
-              Puzzle date
-              <input type="date" name="date" min={archiveMin} max={archiveMax} required />
-            </label>
-            <button className="btn btn-primary" type="submit" disabled={busy || profile.tokens < COSTS.archive || archiveMax < archiveMin}>
-              Unlock that day
-            </button>
-          </form>
+          </>
+        )}
+        <p>
+          <Link href="/shop">Visit the Token Shop</Link> for Streak Freezes, archive puzzles, tile themes and name flair.
+        </p>
+      </section>
+
+      <section className="card" aria-labelledby="badge-h">
+        <h2 id="badge-h">
+          Badges: {badges.filter((b) => b.earned).length} of {badges.length}
+        </h2>
+        <ul className="badge-list">
+          {badges.map((b) => (
+            <li key={b.id} className={b.earned ? 'earned' : 'locked'}>
+              <strong>{b.name}</strong>, {b.earned ? 'earned' : 'not yet'}. {b.description}
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      {trophies.length > 0 && (
+        <section className="card" aria-labelledby="troph-h">
+          <h2 id="troph-h">Trophies</h2>
+          <ul>
+            {trophies.map((t) => (
+              <li key={`${t.kind}-${t.period}`}>
+                {PLACE[t.place ?? 0] ?? ''} place, {TROPHY_KIND[t.kind] ?? t.kind}, {t.period} (+{t.amount} tokens)
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      <section className="card" aria-labelledby="more-h">
+        <h2 id="more-h">Your records</h2>
+        <ul>
+          <li>
+            <Link href="/words">Word Book</Link>: {wordCount.toLocaleString()} words, {((wordCount / dictSize) * 100).toFixed(2)}% of every possible answer.
+          </li>
+          <li>
+            Duels: {duels.wins} won, {duels.losses} lost, {duels.ties} tied. <Link href="/duel">Start a Duel</Link>
+          </li>
+        </ul>
+      </section>
+
+      <section className="card" aria-labelledby="fr-h">
+        <h2 id="fr-h">Friends</h2>
+        <p className="muted">Follow players by name to see them on the Friends board.</p>
+        <form className="form inline-form" onSubmit={follow}>
+          <label>
+            Player name to follow
+            <input type="text" name="friend" required minLength={3} maxLength={20} pattern="[A-Za-z0-9_]{3,20}" autoComplete="off" />
+          </label>
+          <button className="btn" type="submit" disabled={busy}>
+            Follow
+          </button>
+        </form>
+        <div role="status" aria-live="polite">
+          {friendMsg && <p className="notice">{friendMsg}</p>}
         </div>
+        {friends.length > 0 ? (
+          <ul className="friend-list">
+            {friends.map((f) => (
+              <li key={f}>
+                {f}{' '}
+                <button type="button" className="btn btn-small" onClick={() => unfollow(f)} disabled={busy}>
+                  Unfollow {f}
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p>You aren&apos;t following anyone yet.</p>
+        )}
+        <p>
+          <Link href="/leaderboard?view=friends">See the Friends board</Link>
+        </p>
       </section>
 
       {unlocked.length > 0 && (
@@ -341,6 +488,16 @@ export default function AccountClient({ email, profile, unlocked, history, archi
           {pwStatus && <p className={`notice ${pwStatus.ok ? 'notice-ok' : 'notice-err'}`}>{pwStatus.text}</p>}
         </div>
       </section>
+
+      <ConfirmDialog
+        open={repairOpen}
+        busy={busy}
+        title="Streak Repair"
+        body={`Spend ${COSTS.streakRepair} tokens to bring your streak back? You have ${profile.tokens} tokens.`}
+        confirmLabel={`Spend ${COSTS.streakRepair} tokens`}
+        onConfirm={repair}
+        onCancel={() => setRepairOpen(false)}
+      />
 
       <p className="muted">Signed in as {email}.</p>
       <button className="btn" type="button" onClick={signOut}>

@@ -5,7 +5,7 @@ import { supabaseAdmin } from '@/lib/supabase/admin';
 import { currentUser } from '@/lib/supabase/server';
 import { currentPuzzleDate } from '@/lib/time';
 
-// Spend Party Tokens on an archive day or a random bonus round.
+// Spend Party Tokens on an archive day. (The Bonus Round was replaced by Bonus Blitz.)
 export async function POST(req: Request) {
   const user = await currentUser();
   if (!user) return json({ status: 'signin' }, 401);
@@ -23,11 +23,6 @@ export async function POST(req: Request) {
     if (!p) return json({ status: 'no_puzzle' }, 404);
     puzzleId = p.id;
     cost = COSTS.archive;
-  } else if (body?.type === 'bonus') {
-    const { data } = await db.rpc('random_bonus_for', { p_user: user.id });
-    if (!data) return json({ status: 'none_left' }, 404);
-    puzzleId = Number(data);
-    cost = COSTS.bonus;
   } else {
     return json({ status: 'invalid' }, 400);
   }

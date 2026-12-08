@@ -32,7 +32,7 @@ export default function Privacy() {
       <div className="card">
         <h2>Deleting your account</h2>
         <p>
-          Email <a href="mailto:support@anagramparty.com">support@anagramparty.com</a> and we&apos;ll delete your account and its data.
+          Email <a href="mailto:play@blindradioguy.com">play@blindradioguy.com</a> and we&apos;ll delete your account and its data.
         </p>
       </div>
     </div>

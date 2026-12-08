@@ -8,7 +8,7 @@ import '@fontsource/fredoka/latin-700.css';
 import './globals.css';
 
 export const metadata: Metadata = {
-  metadataBase: new URL(process.env.NEXT_PUBLIC_SITE_URL || 'https://anagramparty.com'),
+  metadataBase: new URL(process.env.NEXT_PUBLIC_SITE_URL || 'https://anagramparty.blindradioguy.com'),
   title: { default: 'Anagram Party, the daily word scramble', template: '%s | Anagram Party' },
   description: 'One word. Hundreds of possibilities. One daily competition. Find every word hiding inside today\'s word and climb the leaderboard.',
   openGraph: {
@@ -47,13 +47,16 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
                 <Link href="/">Play</Link>
               </li>
               <li>
+                <Link href="/modes">More Games</Link>
+              </li>
+              <li>
                 <Link href="/leaderboard">Leaderboard</Link>
               </li>
               <li>
                 <Link href="/recap">Yesterday</Link>
               </li>
               <li>
-                <Link href="/room">Puzzle Room</Link>
+                <Link href="/shop">Shop</Link>
               </li>
               <li>
                 <Link href="/account">Account</Link>
@@ -77,7 +80,10 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
                 <Link href="/privacy">Privacy and terms</Link>
               </li>
               <li>
-                <a href="mailto:hello@anagramparty.com">hello@anagramparty.com</a>
+                <Link href="/words">Word Book</Link>
+              </li>
+              <li>
+                <a href="mailto:play@blindradioguy.com">play@blindradioguy.com</a>
               </li>
             </ul>
           </nav>
