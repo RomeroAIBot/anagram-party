@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { COSTS } from '@/lib/scoring';
 import ConfirmDialog from './ConfirmDialog';
+import { setSoundPack } from '@/lib/sound';
 
 type Item = { id: string; type: string; name: string; description: string; price: number; data: any };
 
@@ -17,7 +18,7 @@ export default function ShopClient({
 }: {
   items: Item[];
   owned: string[];
-  profile: { tokens: number; streak_freezes: number; equipped_theme: string | null; equipped_flair: string | null };
+  profile: { tokens: number; streak_freezes: number; equipped_theme: string | null; equipped_flair: string | null; equipped_sound?: string | null };
   archiveMin: string;
   archiveMax: string;
 }) {
@@ -71,17 +72,19 @@ export default function ShopClient({
     });
   }
 
-  async function equip(type: 'theme' | 'flair', item: string | null) {
+  async function equip(type: 'theme' | 'flair' | 'sound', item: string | null) {
     setBusy(true);
     const data = await post('/api/shop/equip', { type, item });
     setBusy(false);
     setMsg({ ok: data.status === 'ok', text: data.status === 'ok' ? (item ? 'Equipped.' : 'Taken off.') : 'Could not change that. Try again.' });
+    if (data.status === 'ok' && type === 'sound') setSoundPack(item);
     if (data.status === 'ok') router.refresh();
   }
 
   const freeze = items.find((i) => i.id === 'streak_freeze');
   const themes = items.filter((i) => i.type === 'theme');
   const flairs = items.filter((i) => i.type === 'flair');
+  const sounds = items.filter((i) => i.type === 'sound_pack');
 
   return (
     <>
@@ -241,6 +244,44 @@ export default function ShopClient({
           })}
         </div>
       </section>
+
+      {sounds.length > 0 && (
+        <section className="card" aria-labelledby="sound-h">
+          <h2 id="sound-h">Sound packs</h2>
+          <p className="muted">Changes every sound in the game. Switch packs any time on your account page.</p>
+          <div className="shop">
+            {sounds.map((p) => {
+              const mine = has.has(p.id);
+              const on = profile.equipped_sound === p.id;
+              return (
+                <div className="item" key={p.id}>
+                  <h3>{p.name}</h3>
+                  <p>{p.description}</p>
+                  {mine ? (
+                    on ? (
+                      <button className="btn" type="button" disabled={busy} onClick={() => equip('sound', null)}>
+                        Go back to Balloon Party ({p.name} in use)
+                      </button>
+                    ) : (
+                      <button className="btn btn-primary" type="button" disabled={busy} onClick={() => equip('sound', p.id)}>
+                        Use {p.name}
+                      </button>
+                    )
+                  ) : (
+                    <>
+                      <p className="price">{p.price} tokens</p>
+                      <button className="btn btn-primary" type="button" disabled={busy} onClick={() => buy(p)} aria-describedby={`need-${p.id}`}>
+                        Buy {p.name} for {p.price} tokens
+                      </button>
+                      <p id={`need-${p.id}`} className="muted">{short(p.price)}</p>
+                    </>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       <ConfirmDialog
         open={!!pending}

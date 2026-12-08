@@ -20,9 +20,10 @@ export default async function AccountPage() {
   let trophies: { kind: string; period: string; place: number | null; amount: number }[] = [];
   const duels = { wins: 0, losses: 0, ties: 0 };
   let wordCount = 0;
+  let soundPacks: { id: string; name: string; description: string }[] = [];
   if (user && profile?.username) {
     const db = supabaseAdmin();
-    const [u, t, all, mine, f, tr, d, wb] = await Promise.all([
+    const [u, t, all, mine, f, tr, d, wb, sp] = await Promise.all([
       db.from('unlocks').select('puzzle_id, created_at, puzzles(kind, number, puzzle_date)').eq('user_id', user.id).order('created_at', { ascending: false }).limit(20),
       db.from('token_transactions').select('amount, reason, created_at').eq('user_id', user.id).order('created_at', { ascending: false }).limit(15),
       db.from('badges').select('id, name, description').order('sort'),
@@ -31,6 +32,7 @@ export default async function AccountPage() {
       db.from('payouts').select('kind, period, place, amount').eq('user_id', user.id).in('kind', ['season', 'weekly', 'marathon']).order('created_at', { ascending: false }),
       db.from('duels').select('status, winner_id').eq('status', 'done').or(`challenger_id.eq.${user.id},opponent_id.eq.${user.id}`),
       db.from('word_book').select('word', { count: 'exact', head: true }).eq('user_id', user.id),
+      db.from('owned_items').select('shop_items!inner(id, name, description, type, sort)').eq('user_id', user.id).eq('shop_items.type', 'sound_pack'),
     ]);
     unlocked = (u.data ?? []).map((r: any) => ({
       id: r.puzzle_id,
@@ -47,6 +49,11 @@ export default async function AccountPage() {
       else duels.losses++;
     }
     wordCount = wb.count ?? 0;
+    soundPacks = (sp.data ?? [])
+      .map((r: any) => r.shop_items)
+      .filter(Boolean)
+      .sort((a: any, b: any) => a.sort - b.sort)
+      .map((i: any) => ({ id: i.id, name: i.name, description: i.description }));
   }
   const canRepair =
     !!profile &&
@@ -68,6 +75,7 @@ export default async function AccountPage() {
         wordCount={wordCount}
         dictSize={await dictionarySize()}
         canRepair={canRepair}
+        soundPacks={soundPacks}
       />
     </div>
   );

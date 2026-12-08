@@ -16,3 +16,10 @@ export const THEMES: Record<string, string> = {
 };
 
 export const BADGE_ICON = '🏅';
+
+// Sound packs. Balloon Party is free and built in; the rest are recorded files in public/sounds/<key>/.
+// Packs stay out of the shop until at least two paid packs are ready (flip SHOW_SOUND_PACKS then).
+export const SHOW_SOUND_PACKS = false;
+export const SOUND_PACKS: Record<string, { key: string; name: string; description: string }> = {
+  sound_cartoon: { key: 'cartoon', name: 'Cartoon', description: 'Boings, slide whistles and honks.' },
+};

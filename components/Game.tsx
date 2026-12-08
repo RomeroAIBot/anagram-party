@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import type { PublicPuzzle } from '@/lib/data';
-import { loadSoundSettings, play, primeAudio, saveSoundSettings } from '@/lib/sound';
+import { loadSoundSettings, play, primeAudio, saveSoundSettings, setSoundPack, stopLong } from '@/lib/sound';
 import { COSTS, FREE_PRACTICE, levelFor, wordPoints } from '@/lib/scoring';
 import { Confetti, type ConfettiHandle } from './Confetti';
 import { Countdown } from './Countdown';
@@ -18,6 +18,7 @@ type Me = {
     current_streak: number;
     lifetime_points?: number;
     equipped_theme?: string | null;
+    equipped_sound?: string | null;
   } | null;
   play?: { found: string[]; points: number; cleared: boolean; hints_used?: number; revealed?: string[] } | null;
 };
@@ -163,6 +164,11 @@ export default function Game({ puzzle, mode }: { puzzle: PublicPuzzle; mode?: Ga
     if (r && r in RATES) setRate(r);
   }, []);
 
+  // Sound pack chosen on the account page follows the player to every device.
+  useEffect(() => {
+    if (me?.signedIn && me.profile) setSoundPack(me.profile.equipped_sound ?? null);
+  }, [me?.signedIn, me?.profile?.equipped_sound]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // Tile theme bought in the shop.
   useEffect(() => {
     const key = me?.profile?.equipped_theme?.replace(/^theme_/, '') ?? '';
@@ -180,7 +186,10 @@ export default function Game({ puzzle, mode }: { puzzle: PublicPuzzle; mode?: Ga
     };
     tick();
     const id = setInterval(() => {
-      if (tick() === 0) clearInterval(id);
+      if (tick() === 0) {
+        clearInterval(id);
+        play('hintReady');
+      }
     }, 250);
     return () => clearInterval(id);
   }, [hintWords]);
@@ -191,10 +200,19 @@ export default function Game({ puzzle, mode }: { puzzle: PublicPuzzle; mode?: Ga
     if (mode.serverNow) clockOffset.current = new Date(mode.serverNow).getTime() - Date.now();
     const end = new Date(mode.endsAt).getTime();
     let last = -1;
+    // The start sound plays once per run, not again on a reload.
+    const startKey = `ap:timer:${mode.endsAt}`;
+    try {
+      if (end > Date.now() + clockOffset.current && !sessionStorage.getItem(startKey)) {
+        sessionStorage.setItem(startKey, '1');
+        play('timerStart');
+      }
+    } catch {}
     const tick = () => {
       const left = Math.max(0, Math.ceil((end - (Date.now() + clockOffset.current)) / 1000));
       setTimeLeft(left);
       if (left !== last && [30, 10, 5].includes(left)) urgent(`${left} seconds left.`);
+      if (left !== last && left === 10 && last !== -1) play('warning');
       last = left;
       if (left === 0) {
         clearInterval(id);
@@ -203,12 +221,16 @@ export default function Game({ puzzle, mode }: { puzzle: PublicPuzzle; mode?: Ga
     };
     const id = setInterval(tick, 250);
     tick();
-    return () => clearInterval(id);
+    return () => {
+      clearInterval(id);
+      stopLong();
+    };
   }, [mode?.endsAt, mode?.serverNow, urgent]);
 
   useEffect(() => {
     if (!timeUp) return;
-    play('cleared');
+    stopLong();
+    play('timeUp');
     urgent("Time's up!");
     (async () => {
       // Let any queued words finish first.
@@ -487,7 +509,9 @@ export default function Game({ puzzle, mode }: { puzzle: PublicPuzzle; mode?: Ga
       } else {
         play('correct', word.length);
         confetti.current?.burst(24);
-        if ([0.25, 0.5, 0.75].some((m) => before < m && after >= m)) setTimeout(() => play('milestone'), 260);
+        if (before < 0.5 && after >= 0.5) setTimeout(() => play('half'), 260);
+        else if ([0.25, 0.75].some((m) => before < m && after >= m)) setTimeout(() => play('milestone'), 260);
+        else if (data.tokens_earned) setTimeout(() => play('tokens'), 260);
       }
 
       const tokenNote = data.tokens_earned ? ` Plus ${data.tokens_earned} tokens.` : '';
@@ -592,7 +616,7 @@ export default function Game({ puzzle, mode }: { puzzle: PublicPuzzle; mode?: Ga
     const secs = hintSeconds;
     hintReadyAt.current = Date.now() + (secs + HINT_COOLDOWN) * 1000;
     setHintWords(words);
-    play('milestone');
+    play('hint');
     const list = words.length > 1 ? `${words.slice(0, -1).join(', ')}, and ${words[words.length - 1]}` : words[0];
     say(`Hint: ${list}. Some of these you may already have.`);
     clearTimeout(hintTimer.current);
@@ -622,7 +646,7 @@ export default function Game({ puzzle, mode }: { puzzle: PublicPuzzle; mode?: Ga
     }
     setHintsUsed((n) => n + 1);
     setMe((m) => (m?.profile ? { ...m, profile: { ...m.profile, tokens: m.profile.tokens - data.cost } } : m));
-    play('milestone');
+    play('hint');
     let text = '';
     if (tier === 'letter') text = `Letter Clue: a ${data.length}-letter word that starts with ${data.letter}.`;
     if (tier === 'starts') {
@@ -671,7 +695,7 @@ export default function Game({ puzzle, mode }: { puzzle: PublicPuzzle; mode?: Ga
     try {
       sessionStorage.setItem('ap:room:new', '1');
     } catch {}
-    play('shuffle');
+    play('newRound');
     router.refresh();
   }
 

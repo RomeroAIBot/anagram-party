@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { play, primeAudio } from '@/lib/sound';
+import { primeAudio } from '@/lib/sound';
 import { FLAIRS } from '@/lib/catalog';
 import CopyLink from './CopyLink';
 
@@ -57,7 +57,6 @@ export default function PartyRoom(props: {
       }
       first.current = false;
       if (data.status !== props.status) {
-        if (data.status === 'playing') play('milestone');
         router.refresh();
       }
     }

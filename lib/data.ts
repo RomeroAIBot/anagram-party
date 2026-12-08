@@ -61,12 +61,13 @@ export type Profile = {
   streak_broken_on: string | null;
   equipped_theme: string | null;
   equipped_flair: string | null;
+  equipped_sound: string | null;
   practice_used: number;
   practice_date: string | null;
 };
 
 export const PROFILE_COLS =
-  'id, username, tokens, current_streak, best_streak, last_played, lifetime_points, streak_freezes, prev_streak, streak_broken_on, equipped_theme, equipped_flair, practice_used, practice_date';
+  'id, username, tokens, current_streak, best_streak, last_played, lifetime_points, streak_freezes, prev_streak, streak_broken_on, equipped_theme, equipped_flair, equipped_sound, practice_used, practice_date';
 
 function toPublic(p: PuzzleRow, today: string): PublicPuzzle {
   return {

@@ -1,7 +1,8 @@
 'use client';
 // Balloon Party: the free default sound pack, synthesized with the Web Audio API.
 // Every sound is generated on the fly, so there is nothing to download and no lag.
-// Later packs can swap in recorded audio sprites behind the same play() calls.
+// Recorded packs (Cartoon and later ones) load their files once and play them from memory.
+// Any sound a pack doesn't have falls back to Balloon Party.
 
 export type SoundName =
   | 'type'
@@ -12,11 +13,36 @@ export type SoundName =
   | 'repeat'
   | 'full'
   | 'milestone'
-  | 'cleared';
+  | 'half'
+  | 'cleared'
+  | 'hint'
+  | 'hintReady'
+  | 'tokens'
+  | 'timerStart'
+  | 'warning'
+  | 'timeUp'
+  | 'newRound';
 
 type Settings = { muted: boolean; effects: number; celebrations: number };
 const KEY = 'ap:sound';
-const CELEBRATIONS: SoundName[] = ['full', 'milestone', 'cleared'];
+const PACK_KEY = 'ap:pack';
+const CELEBRATIONS: SoundName[] = ['full', 'milestone', 'half', 'cleared', 'tokens'];
+
+// File names inside public/sounds/<pack>/. 'correctBig' is the 6+ letter version of 'correct'.
+type FileSlot = Exclude<SoundName, 'correct'> | 'correct' | 'correctBig';
+const FILES: Partial<Record<FileSlot, string>> = {
+  type: 'type', remove: 'remove', shuffle: 'shuffle', correct: 'correct', correctBig: 'correct-big', wrong: 'wrong',
+  repeat: 'repeat', full: 'full', half: 'half', cleared: 'cleared', hint: 'hint', hintReady: 'hint-ready',
+  tokens: 'tokens', timerStart: 'timer-start', warning: 'warning', timeUp: 'time-up',
+};
+// A pack's own sound to use when it has no file for a slot.
+const ALIASES: Partial<Record<FileSlot, FileSlot>> = { newRound: 'shuffle', correctBig: 'correct' };
+// Recorded packs that exist on the site. Balloon Party is '' (built in).
+const RECORDED = ['cartoon'];
+
+let pack = '';
+let buffers: Partial<Record<FileSlot, AudioBuffer>> = {};
+let loading: Promise<void> | null = null;
 
 let ctx: AudioContext | null = null;
 let noiseBuf: AudioBuffer | null = null;
@@ -26,8 +52,72 @@ export function loadSoundSettings(): Settings {
   try {
     const raw = localStorage.getItem(KEY);
     if (raw) settings = { ...settings, ...JSON.parse(raw) };
+    setSoundPack(localStorage.getItem(PACK_KEY) ?? '', false);
   } catch {}
   return settings;
+}
+
+/** Which pack is playing: '' for Balloon Party, or a recorded pack key like 'cartoon'. */
+export function currentSoundPack() {
+  return pack;
+}
+
+/** Switch packs. Accepts a key ('cartoon') or a shop id ('sound_cartoon'); null or '' means Balloon Party. */
+export function setSoundPack(next: string | null | undefined, remember = true) {
+  const key = (next ?? '').replace(/^sound_/, '');
+  const valid = RECORDED.includes(key) ? key : '';
+  if (remember) {
+    try {
+      if (valid) localStorage.setItem(PACK_KEY, valid);
+      else localStorage.removeItem(PACK_KEY);
+    } catch {}
+  }
+  if (valid === pack && (loading || !valid)) return loading ?? Promise.resolve();
+  pack = valid;
+  buffers = {};
+  loading = null;
+  if (valid) loading = loadPack(valid);
+  return loading ?? Promise.resolve();
+}
+
+async function loadPack(key: string) {
+  const c = ac(false);
+  if (!c) return;
+  await Promise.all(
+    Object.entries(FILES).map(async ([slot, file]) => {
+      try {
+        const res = await fetch(`/sounds/${key}/${file}.mp3`);
+        if (!res.ok) return;
+        const buf = await c.decodeAudioData(await res.arrayBuffer());
+        if (pack === key) buffers[slot as FileSlot] = buf;
+      } catch {}
+    }),
+  );
+}
+
+let looping: AudioBufferSourceNode | null = null;
+/** Stop a long sound that is still playing, like the 10-second countdown. */
+export function stopLong() {
+  try {
+    looping?.stop();
+  } catch {}
+  looping = null;
+}
+
+function playRecorded(c: AudioContext, dest: GainNode, slot: FileSlot, long: boolean): boolean {
+  let buf = buffers[slot];
+  if (!buf && ALIASES[slot]) buf = buffers[ALIASES[slot]!];
+  if (!buf) return false;
+  const src = c.createBufferSource();
+  src.buffer = buf;
+  src.connect(dest);
+  src.start();
+  src.onended = () => dest.disconnect();
+  if (long) {
+    stopLong();
+    looping = src;
+  }
+  return true;
 }
 
 export function saveSoundSettings(next: Partial<Settings>): Settings {
@@ -38,14 +128,14 @@ export function saveSoundSettings(next: Partial<Settings>): Settings {
   return settings;
 }
 
-function ac(): AudioContext | null {
+function ac(wake = true): AudioContext | null {
   if (typeof window === 'undefined') return null;
   if (!ctx) {
     const C = window.AudioContext || (window as any).webkitAudioContext;
     if (!C) return null;
     ctx = new C({ latencyHint: 'interactive' });
   }
-  if (ctx.state === 'suspended') ctx.resume();
+  if (wake && ctx.state === 'suspended') ctx.resume();
   return ctx;
 }
 
@@ -125,6 +215,16 @@ export function play(name: SoundName, extra = 0) {
   if (vol <= 0) return;
   const dest = out(c, vol);
   const t = c.currentTime + 0.005;
+
+  if (pack) {
+    const slot: FileSlot = name === 'correct' && extra >= 6 ? 'correctBig' : name;
+    if (playRecorded(c, dest, slot, name === 'warning')) return;
+  }
+
+  // Balloon Party, built in. New slots map onto its existing sounds so this pack sounds the same as always.
+  if (name === 'half' || name === 'hint') name = 'milestone';
+  if (name === 'timeUp') name = 'cleared';
+  if (name === 'newRound') name = 'shuffle';
 
   switch (name) {
     case 'type': {

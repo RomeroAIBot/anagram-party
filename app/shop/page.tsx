@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import ShopClient from '@/components/ShopClient';
+import { SHOW_SOUND_PACKS } from '@/lib/catalog';
 import { getProfile } from '@/lib/data';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import { currentUser } from '@/lib/supabase/server';
@@ -24,8 +25,10 @@ export default async function ShopPage() {
   }
   const db = supabaseAdmin();
   // Sound packs stay hidden until at least two are ready.
+  let itemQuery = db.from('shop_items').select('id, type, name, description, price, data').eq('active', true);
+  if (!SHOW_SOUND_PACKS) itemQuery = itemQuery.neq('type', 'sound_pack');
   const [{ data: items }, { data: owned }] = await Promise.all([
-    db.from('shop_items').select('id, type, name, description, price, data').eq('active', true).neq('type', 'sound_pack').order('sort'),
+    itemQuery.order('sort'),
     db.from('owned_items').select('item_id').eq('user_id', user.id),
   ]);
   const today = currentPuzzleDate();
@@ -34,7 +37,7 @@ export default async function ShopPage() {
       <ShopClient
         items={items ?? []}
         owned={(owned ?? []).map((o) => o.item_id)}
-        profile={{ tokens: profile.tokens, streak_freezes: profile.streak_freezes, equipped_theme: profile.equipped_theme, equipped_flair: profile.equipped_flair }}
+        profile={{ tokens: profile.tokens, streak_freezes: profile.streak_freezes, equipped_theme: profile.equipped_theme, equipped_flair: profile.equipped_flair, equipped_sound: profile.equipped_sound }}
         archiveMin="2026-11-12"
         archiveMax={addDays(today, -1)}
       />

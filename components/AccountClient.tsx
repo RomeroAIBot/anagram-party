@@ -7,6 +7,7 @@ import { supabaseBrowser } from '@/lib/supabase/browser';
 import { COSTS, levelFor, LEVELS } from '@/lib/scoring';
 import type { Profile } from '@/lib/data';
 import ConfirmDialog from './ConfirmDialog';
+import SoundPackSettings from './SoundPackSettings';
 
 type Props = {
   email: string | null;
@@ -22,6 +23,7 @@ type Props = {
   wordCount: number;
   dictSize: number;
   canRepair: boolean;
+  soundPacks: { id: string; name: string; description: string }[];
 };
 
 const REASONS: Record<string, string> = {
@@ -56,7 +58,7 @@ const REASONS: Record<string, string> = {
 const TROPHY_KIND: Record<string, string> = { season: 'Monthly season', weekly: 'Weekly board', marathon: 'Weekly Marathon' };
 const PLACE = ['', '1st', '2nd', '3rd'];
 
-export default function AccountClient({ email, profile, unlocked, history, archiveMin, archiveMax, badges, friends, trophies, duels, wordCount, dictSize, canRepair }: Props) {
+export default function AccountClient({ email, profile, unlocked, history, archiveMin, archiveMax, badges, friends, trophies, duels, wordCount, dictSize, canRepair, soundPacks }: Props) {
   const router = useRouter();
   const [sentTo, setSentTo] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -472,6 +474,8 @@ export default function AccountClient({ email, profile, unlocked, history, archi
           </table>
         </section>
       )}
+
+      {soundPacks.length > 0 && <SoundPackSettings packs={soundPacks} equipped={profile?.equipped_sound ?? null} />}
 
       <section className="card" aria-labelledby="pw-h">
         <h2 id="pw-h">Password</h2>
