@@ -1,5 +1,6 @@
 import 'server-only';
 import { supabaseAdmin } from './supabase/admin';
+import { readData } from './datafile';
 import { ensureSeeded, getRoomRow, roomToPublic, type RoomPuzzleRow } from './room';
 import { lengthHistogram, scramble } from './scoring';
 import { addDays, currentPuzzleDate } from './time';
@@ -153,7 +154,7 @@ export async function ensureMarathonWeek(week: string) {
   const db = supabaseAdmin();
   const { data } = await db.from('marathon_weeks').select('*').eq('week_start', week).maybeSingle();
   if (data) return data;
-  marathonPool ??= (await import('@/engine/out/marathon.json')).default as any[];
+  marathonPool ??= readData<any[]>('marathon.json');
   const index = Math.floor((new Date(week + 'T12:00:00Z').getTime() - Date.UTC(2026, 11, 7, 12)) / (7 * 86400000));
   const pick = marathonPool[((index % marathonPool.length) + marathonPool.length) % marathonPool.length];
   await db.from('marathon_weeks').upsert({ week_start: week, ...pick }, { onConflict: 'week_start', ignoreDuplicates: true });

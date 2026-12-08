@@ -1,5 +1,6 @@
 import 'server-only';
 import { supabaseAdmin } from './supabase/admin';
+import { readData } from './datafile';
 import { lengthHistogram, scramble } from './scoring';
 import type { PublicPuzzle, Tier } from './data';
 import { currentPuzzleDate } from './time';
@@ -33,7 +34,7 @@ export async function ensureSeeded() {
   const { count } = await db.from('room_puzzles').select('id', { count: 'exact', head: true });
   if (count) return;
   seeding ??= (async () => {
-    const pool = (await import('@/engine/out/room.json')).default as any[];
+    const pool = readData<any[]>('room.json');
     for (let i = 0; i < pool.length; i += 500) {
       const { error } = await db.from('room_puzzles').upsert(pool.slice(i, i + 500), { onConflict: 'word', ignoreDuplicates: true });
       if (error) throw new Error(error.message);

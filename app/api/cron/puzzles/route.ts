@@ -3,8 +3,7 @@ import { json } from '@/lib/api';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import { addDays, currentPuzzleDate } from '@/lib/time';
 import { currentWeekStart, ensureMarathonWeek, getMystery } from '@/lib/modes';
-import daily from '@/engine/out/puzzles.json';
-import bonus from '@/engine/out/bonus.json';
+import { readData } from '@/lib/datafile';
 
 // Runs once a day after the 1:00 AM Eastern reset (Vercel Cron and the Linode cron job).
 // 1. Loads generated puzzles. Future days nobody has played yet are updated to match
@@ -28,7 +27,8 @@ export async function GET(req: Request) {
   if (!authorized(req)) return json({ error: 'unauthorized' }, 401);
   const db = supabaseAdmin();
 
-  const rows = (daily as any[]).map((p) => ({
+  const daily = readData<any[]>('puzzles.json');
+  const rows = daily.map((p) => ({
     kind: 'daily',
     puzzle_date: p.puzzle_date,
     number: p.number,
@@ -68,7 +68,7 @@ export async function GET(req: Request) {
   let bonusInserted = 0;
   const { count } = await db.from('puzzles').select('id', { count: 'exact', head: true }).eq('kind', 'bonus');
   if (!count) {
-    const brows = (bonus as any[]).map((p) => ({ ...p, kind: 'bonus' }));
+    const brows = readData<any[]>('bonus.json').map((p) => ({ ...p, kind: 'bonus' }));
     for (let i = 0; i < brows.length; i += 100) {
       const { data, error } = await db.from('puzzles').insert(brows.slice(i, i + 100)).select('id');
       if (error) return json({ error: error.message, step: 'bonus', at: i }, 500);

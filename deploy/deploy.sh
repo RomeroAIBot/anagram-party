@@ -25,7 +25,7 @@ if [ ! -f "$DIR/.build-ok" ]; then
   install -d -o anagram -g anagram "$DIR"
   sudo -u anagram git archive HEAD | sudo -u anagram tar -x -C "$DIR"
   sudo -u anagram ln -sf "$ENVFILE" "$DIR/.env.production.local"
-  sudo -u anagram bash -c "cd '$DIR' && npm ci --no-audit --no-fund --loglevel=error && NEXT_TELEMETRY_DISABLED=1 npm run build"
+  sudo -u anagram bash -c "cd '$DIR' && npm ci --no-audit --no-fund --loglevel=error && NEXT_TELEMETRY_DISABLED=1 NODE_OPTIONS=--max-old-space-size=640 npm run build"
   touch "$DIR/.build-ok"
 fi
 
